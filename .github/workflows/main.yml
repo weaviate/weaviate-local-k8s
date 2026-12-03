@@ -333,7 +333,7 @@ jobs:
               # qualified id "<namespace>:<principal>".
               curl --fail-with-body -X POST -H "Content-Type: application/json" \
                 -H "Authorization: Bearer admin-key" \
-                -d '{"roles":["admin"]}' \
+                -d '{"roles":["admin"],"userType":"oidc"}' \
                 http://127.0.0.1:${{ env.WEAVIATE_PORT }}/v1/authz/users/$NS:$NS_PRINCIPAL/assign
               echo "Fetch the namespaced user's OIDC token"
               NS_TOKEN=$(bash ./scripts/get_user_token.sh -u $NS_USER)
@@ -1239,34 +1239,49 @@ jobs:
               echo "Error: env.REPLICATION_MAXIMUM_FACTOR is '$got', expected '3'"
               exit 1
             fi
+            # Requests go through the service and can reach any of the three pods.
+            # A pod that has not applied the previous change yet refuses the next
+            # one, so every call that depends on an earlier one is retried.
+            retry() {
+              local i
+              for i in $(seq 1 15); do
+                if "$@"; then return 0; fi
+                echo "not ready yet, retry $i/15"
+                sleep 2
+              done
+              return 1
+            }
             # A namespace created without home_nodes gets REPLICATION_MAXIMUM_FACTOR home nodes.
-            curl --fail-with-body -X POST -H "Authorization: Bearer admin-key" $URL/v1/namespaces/rf3ns
-            home_nodes=$(curl --fail-with-body -s -H "Authorization: Bearer admin-key" $URL/v1/namespaces/rf3ns | jq '.home_nodes | length')
+            home_nodes=$(curl --fail-with-body -s -X POST -H "Authorization: Bearer admin-key" $URL/v1/namespaces/rf3ns | jq '.home_nodes | length')
             if [[ "$home_nodes" -ne 3 ]]; then
               echo "Error: namespace rf3ns has $home_nodes home nodes, expected 3"
               exit 1
             fi
             # Only a namespaced user can create a collection. Hide its key from the trace.
             set +x
-            NS_KEY=$(curl --fail-with-body -s -X POST -H "Authorization: Bearer admin-key" $URL/v1/users/db/rf3ns:u1 | jq -r '.apikey')
-            if [[ -z "$NS_KEY" || "$NS_KEY" == "null" ]]; then
+            create_user() {
+              NS_KEY=$(curl -s -X POST -H "Authorization: Bearer admin-key" $URL/v1/users/db/rf3ns:u1 | jq -r '.apikey // empty')
+              [[ -n "$NS_KEY" ]]
+            }
+            if ! retry create_user; then
               echo "Error: no API key returned for the namespaced user"
               exit 1
             fi
-            curl --fail-with-body -X POST -H "Content-Type: application/json" -H "Authorization: Bearer admin-key" \
-              -d '{"roles":["admin"],"userType":"db"}' $URL/v1/authz/users/rf3ns:u1/assign
-            # The user and its role reach every node asynchronously, so retry
-            # until the create is accepted.
-            code=""
-            for i in $(seq 1 15); do
+            assign_admin() {
+              curl -s --fail -o /dev/null -X POST -H "Content-Type: application/json" -H "Authorization: Bearer admin-key" \
+                -d '{"roles":["admin"],"userType":"db"}' $URL/v1/authz/users/rf3ns:u1/assign
+            }
+            if ! retry assign_admin; then
+              echo "Error: assigning the admin role to rf3ns:u1 failed"
+              exit 1
+            fi
+            create_collection() {
               code=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
                 -H "Authorization: Bearer $NS_KEY" \
                 -d '{"class": "Rf3Test", "replicationConfig": {"factor": 3}}' $URL/v1/schema)
-              if [[ "$code" == "200" ]]; then break; fi
-              echo "namespaced collection create not ready yet (HTTP $code), retry $i/15"
-              sleep 2
-            done
-            if [[ "$code" != "200" ]]; then
+              [[ "$code" == "200" ]]
+            }
+            if ! retry create_collection; then
               echo "Error: collection create with factor 3 failed (HTTP $code)"
               exit 1
             fi
@@ -1278,19 +1293,14 @@ jobs:
               echo "Error: collection create with factor 4 returned HTTP $code, expected 422"
               exit 1
             fi
-            curl --fail-with-body -X POST -H "Content-Type: application/json" -H "Authorization: Bearer $NS_KEY" \
-              -d '{"class": "Rf3Test", "properties": {}}' $URL/v1/objects
             set -x
             # The operator sees the collection under its qualified name, with one shard per node.
-            nodes_with_shard=0
-            for i in $(seq 1 15); do
-              nodes_with_shard=$(curl --fail-with-body -s -H "Authorization: Bearer admin-key" "$URL/v1/nodes?output=verbose" \
-                | jq '[.nodes[] | select(any(.shards[]?; .class == "rf3ns:Rf3Test"))] | length')
-              if [[ "$nodes_with_shard" -eq 3 ]]; then break; fi
-              echo "$nodes_with_shard of 3 nodes report a shard of rf3ns:Rf3Test, retry $i/15"
-              sleep 2
-            done
-            if [[ "$nodes_with_shard" -ne 3 ]]; then
+            shard_on_each_node() {
+              nodes_with_shard=$(curl -s -H "Authorization: Bearer admin-key" "$URL/v1/nodes?output=verbose" \
+                | jq '[.nodes[]? | select(any(.shards[]?; .class == "rf3ns:Rf3Test"))] | length')
+              [[ "$nodes_with_shard" == "3" ]]
+            }
+            if ! retry shard_on_each_node; then
               echo "Error: $nodes_with_shard of 3 nodes hold a shard of rf3ns:Rf3Test"
               exit 1
             fi
