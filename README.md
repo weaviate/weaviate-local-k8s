@@ -34,6 +34,8 @@ This GitHub composite action allows you to deploy Weaviate to a local Kubernetes
 - **oidc**: When set to true it will enable OIDC authentication. This will start a keycloak instance and configure it to authenticate with Weaviate. (Optional, default: 'false')
 - **dynamic-users**: When set to true it will enable dynamic user management. Allowing the creation, deletion, activation, deactivation and key rotation of users. (Optional, default: 'false')
 - **auth-config**: File location containing the RBAC configuration in YAML format. (Optional, default: '')
+- **namespaces**: When set to true it enables Weaviate namespaces (virtual clusters). GraphQL is disabled. Requires `rbac` set to true and `weaviate-license-key`. (Optional, default: 'false')
+- **namespaces-max-replication-factor**: Maximum replication factor of a collection in a namespaced cluster. Rendered as `REPLICATION_MAXIMUM_FACTOR`. Weaviate v1.41.0 and older only start with 1. A value above 1 requires `helm-branch` pointing at a weaviate-helm branch that has `namespaces.replicationMaximumFactor`. (Optional, default: '1')
 - **debug**: When set to true it will run the script in debug mode (set -x). (Optional, default: 'false')
 
 ### Usage
@@ -147,6 +149,8 @@ The environment variables that can be passed are:
 - **OIDC**
 - **DYNAMIC_USERS**
 - **AUTH_CONFIG**
+- **NAMESPACES**
+- **NAMESPACES_MAX_REPLICATION_FACTOR**
 - **EXPOSE_PODS**
 - **DASH0** (Enable Dash0 monitoring)
 - **CLUSTER_NAME** (Cluster identifier for Dash0)
@@ -341,6 +345,43 @@ To help manage users and groups in Keycloak for testing purposes, the following 
   ```
 
 The scripts interact with the Keycloak API to manage users and groups, making it easier to test OIDC authentication with Weaviate.
+
+### Namespaces
+
+Namespaces (virtual clusters) are enabled by setting the `NAMESPACES` environment variable to `true`. The chart renders `NAMESPACES_ENABLED=true`, `DISABLE_GRAPHQL=true` and `REPLICATION_MAXIMUM_FACTOR` on the Weaviate container. DB users are enabled as well, because namespaced users are DB users.
+
+```bash
+RBAC=true NAMESPACES=true WEAVIATE_LICENSE_KEY=<key or path to a license file> WEAVIATE_VERSION="1.41.0" REPLICAS=1 WORKERS=1 ./local-k8s.sh setup
+```
+
+Requirements:
+
+- `RBAC=true`.
+- `WEAVIATE_LICENSE_KEY`. Weaviate v1.40.0 and newer answer 403 on the namespace endpoints without a license.
+- Static API-key user names without `:`. Weaviate builds after v1.40.8 and after v1.41.0 refuse to start a namespaced cluster otherwise. Check this in custom `AUTH_CONFIG` files.
+
+`NAMESPACES_MAX_REPLICATION_FACTOR` (default `1`) becomes `REPLICATION_MAXIMUM_FACTOR`. It caps the replication factor of a collection. It is also the number of home nodes of a namespace created without `home_nodes`, limited to the number of storage nodes.
+
+A value above 1 has two requirements:
+
+- A Weaviate build that contains [weaviate/weaviate#13957](https://github.com/weaviate/weaviate/pull/13957). Weaviate v1.41.0 and older refuse to start a namespaced cluster unless the factor is 1. On 2026-12-03 no release has the change. Only `stable/v1.41` preview images and `main` have it.
+- `HELM_BRANCH` pointing at a weaviate-helm branch that has `namespaces.replicationMaximumFactor`. Today that is `jose/namespaces-replication-max-factor`. Released charts (17.9.0 and older) ignore the value and render 1.
+
+```bash
+WORKERS=1 REPLICAS=3 WEAVIATE_VERSION="<stable/v1.41 preview tag>" RBAC=true NAMESPACES=true NAMESPACES_MAX_REPLICATION_FACTOR=3 WEAVIATE_LICENSE_KEY=<key or path to a license file> HELM_BRANCH=jose/namespaces-replication-max-factor ./local-k8s.sh setup
+```
+
+Setup and upgrade fail before touching the cluster in these cases:
+
+- `NAMESPACES=true` without `RBAC=true`.
+- `NAMESPACES=true` without `WEAVIATE_LICENSE_KEY`.
+- `NAMESPACES_MAX_REPLICATION_FACTOR` is not an integer of 1 or more.
+- `NAMESPACES_MAX_REPLICATION_FACTOR` is above 1 and `HELM_BRANCH` is empty.
+- `NAMESPACES_MAX_REPLICATION_FACTOR` is not 1 and `NAMESPACES` is not `true`.
+
+After deploying, the script reads `REPLICATION_MAXIMUM_FACTOR` from the StatefulSet. It fails if the value differs from the requested one.
+
+Global principals (static API keys such as `admin-key`) cannot create collections on a namespaced cluster. A namespaced user creates them by short name. The operator addresses them as `<namespace>:<Collection>`. The built-in `admin` role can be assigned to a namespaced user (qualified id `<namespace>:<user>`). The role is then confined to that namespace.
 
 ### Dash0 Monitoring
 

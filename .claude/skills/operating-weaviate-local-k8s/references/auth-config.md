@@ -1,6 +1,6 @@
 # Authentication Configuration
 
-RBAC, OIDC, custom AUTH_CONFIG, and dynamic users.
+RBAC, OIDC, custom AUTH_CONFIG, dynamic users, and namespaces.
 
 ## RBAC (Role-Based Access Control)
 
@@ -129,6 +129,20 @@ WEAVIATE_VERSION="1.28.0" RBAC=true DYNAMIC_USERS=true ./local-k8s.sh setup
 ```
 
 Enables runtime user management stored in Weaviate database. Users can be created/deleted/updated via API without restart.
+
+## Namespaces
+
+```bash
+WEAVIATE_VERSION="1.41.0" RBAC=true NAMESPACES=true WEAVIATE_LICENSE_KEY=<key or path to a license file> ./local-k8s.sh setup
+```
+
+`NAMESPACES=true` requires `RBAC=true` and `WEAVIATE_LICENSE_KEY`. local-k8s enables DB users (`authentication.db_users.enabled=true`) whenever `NAMESPACES=true`, because namespaced users are DB users.
+
+**Static user names:** on a namespaced cluster, static API-key user names must not contain `:`. Weaviate builds after v1.40.8 and after v1.41.0 refuse to start otherwise. Check the `users` list of a custom `AUTH_CONFIG` file.
+
+**Collections:** global principals (static API keys such as `admin-key`) cannot create collections on a namespaced cluster. A namespaced user creates them by short name. The operator addresses them as `<namespace>:<Collection>`.
+
+**Roles:** the built-in `admin` role can be assigned to a namespaced user. The qualified user id is `<namespace>:<user>`. The role is confined to that namespace.
 
 ## Helper Scripts
 

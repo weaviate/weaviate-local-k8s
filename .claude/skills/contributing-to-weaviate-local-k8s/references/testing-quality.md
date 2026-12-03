@@ -7,7 +7,7 @@ Test coverage map, adding tests, and quality standards.
 | Feature | Test Job | Verified |
 |---------|----------|----------|
 | Basic multi-node | `run-weaviate-local-k8s-basic` | Replicas, workers, version, metrics |
-| All parameters | `run-weaviate-local-k8s-all-params` | All features, RBAC, OIDC, modules, backup, monitoring, MCP, env vars, port exposure, enterprise license key (from the `WEAVIATE_LICENSE_KEY` repo secret) |
+| All parameters | `run-weaviate-local-k8s-all-params` | All features, RBAC, OIDC, modules, backup, monitoring, MCP, env vars, port exposure, enterprise license key (from the `WEAVIATE_LICENSE_KEY` repo secret), built-in admin role assigned to a namespaced user |
 | Failure handling | `run-weaviate-local-k8s-which-fails` | Bad image graceful failure |
 | Modules | `run-weaviate-local-k8s-with-module` | text2vec-contextionary, model2vec |
 | Raft upgrade | `run-weaviate-local-k8s-raft-upgrade` | 1.24.9 -> 1.25.0 with DELETE_STS |
@@ -19,6 +19,10 @@ Test coverage map, adding tests, and quality standards.
 | OIDC | `run-weaviate-local-k8s-oidc` | Keycloak OIDC, user creation, token auth |
 | Port in use | `run-weaviate-local-k8s-port-in-use` | Port availability check fails when port occupied |
 | Substring port | `run-weaviate-local-k8s-substring-port` | Superset ports (e.g. 21146 vs 2114, 60616 vs 6061) do not block the pre-check or skip forwarding. Exact-port blocking is covered by `run-weaviate-local-k8s-port-in-use` |
+| Namespaces | `run-weaviate-local-k8s-namespaces` | Rendered env: `NAMESPACES_ENABLED`, `DISABLE_GRAPHQL`, `REPLICATION_MAXIMUM_FACTOR=1`. Uses the `WEAVIATE_LICENSE_KEY` repo secret. Deploy and verify steps are skipped when the secret is empty (PRs from forks) |
+| Namespaces + OIDC | `run-weaviate-local-k8s-namespaces-oidc` | Same rendered env checks, license secret and skip rule as the namespaces job |
+| Namespaces, replication factor 3 | `run-weaviate-local-k8s-namespaces-rf3` | 3 replicas on the latest `stable/v1.41` image (resolved with the `get-branch-docker-tag` action), factor 3. Rendered env, three home nodes for a namespace created without `home_nodes`, factor-3 collection created by a namespaced user, 422 for a factor-4 collection, a shard reported by each node |
+| Namespaces without license | `run-weaviate-local-k8s-namespaces-without-license` | Setup fails without a license key |
 
 ## Standard Verification Checks
 

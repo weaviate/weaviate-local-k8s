@@ -38,6 +38,8 @@ inputs:
   docker-config:       # -> DOCKER_CONFIG
   mcp:                 # -> MCP_ENABLED (default: 'false')
   mcp-write-access:    # -> MCP_WRITE_ACCESS_ENABLED (default: 'false')
+  namespaces:          # -> NAMESPACES (default: 'false')
+  namespaces-max-replication-factor: # -> NAMESPACES_MAX_REPLICATION_FACTOR (default: '1')
 ```
 
 ### Special Input: values-override
@@ -98,6 +100,10 @@ On failure, the action dumps:
 | `run-weaviate-local-k8s-backup` | Backup functionality | ENABLE_BACKUP=true |
 | `run-weaviate-local-k8s-clean` | Clean operation | Verify cleanup works |
 | `run-weaviate-local-k8s-single-node` | Single node | WORKERS=0, REPLICAS=1 |
+| `run-weaviate-local-k8s-namespaces` | Namespaces. Asserts `NAMESPACES_ENABLED`, `DISABLE_GRAPHQL`, `REPLICATION_MAXIMUM_FACTOR=1` | namespaces, license secret. Deploy and verify are skipped when the secret is empty (PRs from forks) |
+| `run-weaviate-local-k8s-namespaces-oidc` | Namespaces + OIDC. Same env assertions | namespaces, oidc, license secret. Same skip rule |
+| `run-weaviate-local-k8s-namespaces-rf3` | Namespaces with replication factor 3. Checks the env, three home nodes for a namespace created without `home_nodes`, a factor-3 collection created by a namespaced user, 422 for a factor-4 collection, a shard on each node | 3 replicas, latest `stable/v1.41` image (resolved with the `get-branch-docker-tag` action), namespaces-max-replication-factor=3 |
+| `run-weaviate-local-k8s-namespaces-without-license` | Setup must fail without a license key | namespaces, no license key |
 
 ### Common Verification Pattern
 
