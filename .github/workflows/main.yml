@@ -95,8 +95,8 @@ jobs:
         WEAVIATE_GRPC_PORT: '50052'
         MCP: 'true'
         MCP_WRITE_ACCESS: 'true'
-        # TODO(REMOVE BEFORE MERGE): once new weaviate-helm branch is released, remove this and use the latest version.
-        HELM_BRANCH: 'jose/namespaces'
+        # TODO: remove once a released weaviate-helm chart has namespaces.replicationMaximumFactor.
+        HELM_BRANCH: 'jose/namespaces-replication-max-factor'
         S3_OFFLOAD: 'true'
         MODULES: 'text2vec-model2vec'
         ENABLE_BACKUP: 'true'
@@ -186,11 +186,8 @@ jobs:
             expose-pods: ${{ env.EXPOSE_PODS }}
             mcp: ${{ env.MCP }}
             mcp-write-access: ${{ env.MCP_WRITE_ACCESS }}
-<<<<<<< HEAD
             weaviate-license-key: ${{ env.WEAVIATE_LICENSE_KEY }}
-=======
             namespaces: ${{ env.NAMESPACES }}
->>>>>>> 02e94c6 (Use the weaviate-helm namespaces.enabled value.)
         - name: Check the configured values
           run: |
               set -ex
@@ -241,6 +238,16 @@ jobs:
                   echo "Error: env.PERSISTENCE_LSM_ACCESS_STRATEGY is not equal to pread. Found $env_value"
                   exit 1
               fi
+              # The chart must render the namespaces settings on the Weaviate container.
+              for pair in NAMESPACES_ENABLED=true DISABLE_GRAPHQL=true REPLICATION_MAXIMUM_FACTOR=1; do
+                name=${pair%%=*}
+                want=${pair#*=}
+                got=$(kubectl get sts weaviate -n weaviate -o=jsonpath="{.spec.template.spec.containers[0].env[?(@.name==\"$name\")].value}")
+                if [[ "$got" != "$want" ]]; then
+                  echo "Error: env.$name is '$got', expected '$want'"
+                  exit 1
+                fi
+              done
               # Verify the enterprise license key reached the pods as LICENSE_KEY.
               # Disable tracing so the key is not echoed, and only check when the
               # secret is available (it is empty for PRs from forks).
@@ -315,28 +322,18 @@ jobs:
               # The OIDC principal is the email claim (username_claim: email) and
               # create_oidc_user.sh sets the email to "<user>@gmail.com".
               NS_PRINCIPAL="${NS_USER}@gmail.com"
-              echo "Register the namespace (home_node is optional; auto-assigned)"
+              echo "Register the namespace (home_nodes is optional; auto-assigned)"
               curl --fail-with-body -X POST -H "Authorization: Bearer admin-key" \
                 http://127.0.0.1:${{ env.WEAVIATE_PORT }}/v1/namespaces/$NS
               echo "Create the namespaced OIDC user"
               bash ./scripts/create_oidc_user.sh -u $NS_USER -n $NS
-              echo "Create a role granting collection permissions"
-              # Built-in admin/viewer roles cannot be assigned to namespaced users,
-              # so grant the needed permissions through a custom role.
+              echo "Assign the built-in admin role to the namespace-qualified principal"
+              # On a namespaced cluster the built-in admin role is confined to the
+              # user's namespace. Role assignment to namespaced users requires the
+              # qualified id "<namespace>:<principal>".
               curl --fail-with-body -X POST -H "Content-Type: application/json" \
                 -H "Authorization: Bearer admin-key" \
-                -d '{"name":"exportns-admin","permissions":[
-                      {"action":"create_collections","collections":{"collection":"*"}},
-                      {"action":"read_collections","collections":{"collection":"*"}},
-                      {"action":"create_data","data":{"collection":"*"}},
-                      {"action":"read_data","data":{"collection":"*"}}]}' \
-                http://127.0.0.1:${{ env.WEAVIATE_PORT }}/v1/authz/roles
-              echo "Assign the role to the namespace-qualified principal"
-              # Role assignment to namespaced users requires the qualified id
-              # "<namespace>:<principal>".
-              curl --fail-with-body -X POST -H "Content-Type: application/json" \
-                -H "Authorization: Bearer admin-key" \
-                -d '{"roles":["exportns-admin"]}' \
+                -d '{"roles":["admin"]}' \
                 http://127.0.0.1:${{ env.WEAVIATE_PORT }}/v1/authz/users/$NS:$NS_PRINCIPAL/assign
               echo "Fetch the namespaced user's OIDC token"
               NS_TOKEN=$(bash ./scripts/get_user_token.sh -u $NS_USER)
@@ -1034,13 +1031,17 @@ jobs:
         WORKERS: '1'
         REPLICAS: '1'
         WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
-        # TODO(REMOVE BEFORE MERGE): once new weaviate-helm branch is released, remove this and use the latest version.
-        HELM_BRANCH: 'jose/namespaces'
+        # Namespaces need a license key. The secret is empty for PRs from forks,
+        # where the deploy and verify steps are skipped.
+        WEAVIATE_LICENSE_KEY: ${{ secrets.WEAVIATE_LICENSE_KEY }}
+        # TODO: remove once a released weaviate-helm chart has namespaces.replicationMaximumFactor.
+        HELM_BRANCH: 'jose/namespaces-replication-max-factor'
       steps:
         - name: Checkout repository
           uses: actions/checkout@v2
         - name: Deploy weaviate-local-k8s from current branch.
           id: invoke-local-k8s
+          if: ${{ env.WEAVIATE_LICENSE_KEY != '' }}
           uses: ./
           with:
             workers: ${{ env.WORKERS }}
@@ -1048,10 +1049,22 @@ jobs:
             weaviate-version: ${{ env.WEAVIATE_VERSION }}
             rbac: 'true'
             namespaces: 'true'
-            helm-branch: ${{ env.HELM_BRANCH }} # TODO(REMOVE BEFORE MERGE): once new weaviate-helm branch is released, remove this and use the latest version.
+            weaviate-license-key: ${{ env.WEAVIATE_LICENSE_KEY }}
+            helm-branch: ${{ env.HELM_BRANCH }}
         - name: Verify namespaces are enabled and GraphQL is disabled
+          if: ${{ env.WEAVIATE_LICENSE_KEY != '' }}
           run: |
             set -x
+            # The chart must render the namespaces settings on the Weaviate container.
+            for pair in NAMESPACES_ENABLED=true DISABLE_GRAPHQL=true REPLICATION_MAXIMUM_FACTOR=1; do
+              name=${pair%%=*}
+              want=${pair#*=}
+              got=$(kubectl get sts weaviate -n weaviate -o=jsonpath="{.spec.template.spec.containers[0].env[?(@.name==\"$name\")].value}")
+              if [[ "$got" != "$want" ]]; then
+                echo "Error: env.$name is '$got', expected '$want'"
+                exit 1
+              fi
+            done
             # DISABLE_GRAPHQL=true keeps the route registered but the handler
             # rejects all requests with 410.
             graphql_status=$(curl -s -o /dev/null -H "Authorization: Bearer admin-key" -w "%{http_code}" -X POST http://127.0.0.1:8080/v1/graphql -H "Content-Type: application/json" -d '{"query":"{__typename}"}')
@@ -1072,13 +1085,17 @@ jobs:
         WORKERS: '1'
         REPLICAS: '1'
         WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
-        # TODO(REMOVE BEFORE MERGE): once new weaviate-helm branch is released, remove this and use the latest version.
-        HELM_BRANCH: 'jose/namespaces'
+        # Namespaces need a license key. The secret is empty for PRs from forks,
+        # where the deploy and verify steps are skipped.
+        WEAVIATE_LICENSE_KEY: ${{ secrets.WEAVIATE_LICENSE_KEY }}
+        # TODO: remove once a released weaviate-helm chart has namespaces.replicationMaximumFactor.
+        HELM_BRANCH: 'jose/namespaces-replication-max-factor'
       steps:
         - name: Checkout repository
           uses: actions/checkout@v2
         - name: Deploy weaviate-local-k8s from current branch.
           id: invoke-local-k8s
+          if: ${{ env.WEAVIATE_LICENSE_KEY != '' }}
           uses: ./
           with:
             workers: ${{ env.WORKERS }}
@@ -1087,10 +1104,22 @@ jobs:
             namespaces: 'true'
             rbac: 'true'
             oidc: 'true'
-            helm-branch: ${{ env.HELM_BRANCH }} # TODO(REMOVE BEFORE MERGE): once new weaviate-helm branch is released, remove this and use the latest version.
+            weaviate-license-key: ${{ env.WEAVIATE_LICENSE_KEY }}
+            helm-branch: ${{ env.HELM_BRANCH }}
         - name: Verify OIDC + namespaces wiring end-to-end
+          if: ${{ env.WEAVIATE_LICENSE_KEY != '' }}
           run: |
             set -x
+            # The chart must render the namespaces settings on the Weaviate container.
+            for pair in NAMESPACES_ENABLED=true DISABLE_GRAPHQL=true REPLICATION_MAXIMUM_FACTOR=1; do
+              name=${pair%%=*}
+              want=${pair#*=}
+              got=$(kubectl get sts weaviate -n weaviate -o=jsonpath="{.spec.template.spec.containers[0].env[?(@.name==\"$name\")].value}")
+              if [[ "$got" != "$want" ]]; then
+                echo "Error: env.$name is '$got', expected '$want'"
+                exit 1
+              fi
+            done
             # Sanity: GraphQL must be off when namespaces are on.
             # DISABLE_GRAPHQL=true keeps the route registered but the handler
             # rejects all requests with 410.
@@ -1163,6 +1192,134 @@ jobs:
               echo "Error: /v1/namespaces returned $namespaces_status (expected 200 or 403)"
               exit 1
             fi
+    run-weaviate-local-k8s-namespaces-rf3:
+      runs-on: ubuntu-latest
+      name: Invoke weaviate-local-k8s action with namespaces and replication factor 3
+      env:
+        WORKERS: '1'
+        REPLICAS: '3'
+        # TODO: remove once a released weaviate-helm chart has namespaces.replicationMaximumFactor.
+        HELM_BRANCH: 'jose/namespaces-replication-max-factor'
+        # Namespaces need a license key. The secret is empty for PRs from forks,
+        # where every step after the checkout is skipped.
+        WEAVIATE_LICENSE_KEY: ${{ secrets.WEAVIATE_LICENSE_KEY }}
+      steps:
+        - name: Checkout repository
+          uses: actions/checkout@v2
+        # No Weaviate release accepts REPLICATION_MAXIMUM_FACTOR above 1 on a
+        # namespaced cluster yet, so deploy the latest stable/v1.41 build.
+        # TODO: use the latest release once a v1.41 tag contains weaviate/weaviate#13957.
+        - name: Resolve the latest stable/v1.41 image
+          id: branch-image
+          if: ${{ env.WEAVIATE_LICENSE_KEY != '' }}
+          uses: weaviate/github-common-actions/.github/actions/get-branch-docker-tag@main
+          with:
+            branch: stable/v1.41
+            gh_token: ${{ secrets.GITHUB_TOKEN }}
+        - name: Deploy weaviate-local-k8s from current branch.
+          id: invoke-local-k8s
+          if: ${{ env.WEAVIATE_LICENSE_KEY != '' }}
+          uses: ./
+          with:
+            workers: ${{ env.WORKERS }}
+            replicas: ${{ env.REPLICAS }}
+            weaviate-version: ${{ steps.branch-image.outputs.docker_tag }}
+            rbac: 'true'
+            namespaces: 'true'
+            namespaces-max-replication-factor: '3'
+            weaviate-license-key: ${{ env.WEAVIATE_LICENSE_KEY }}
+            helm-branch: ${{ env.HELM_BRANCH }}
+        - name: Verify a namespaced collection gets a replica on each node
+          if: ${{ env.WEAVIATE_LICENSE_KEY != '' }}
+          run: |
+            set -x
+            URL=http://127.0.0.1:8080
+            got=$(kubectl get sts weaviate -n weaviate -o=jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="REPLICATION_MAXIMUM_FACTOR")].value}')
+            if [[ "$got" != "3" ]]; then
+              echo "Error: env.REPLICATION_MAXIMUM_FACTOR is '$got', expected '3'"
+              exit 1
+            fi
+            # A namespace created without home_nodes gets REPLICATION_MAXIMUM_FACTOR home nodes.
+            curl --fail-with-body -X POST -H "Authorization: Bearer admin-key" $URL/v1/namespaces/rf3ns
+            home_nodes=$(curl --fail-with-body -s -H "Authorization: Bearer admin-key" $URL/v1/namespaces/rf3ns | jq '.home_nodes | length')
+            if [[ "$home_nodes" -ne 3 ]]; then
+              echo "Error: namespace rf3ns has $home_nodes home nodes, expected 3"
+              exit 1
+            fi
+            # Only a namespaced user can create a collection. Hide its key from the trace.
+            set +x
+            NS_KEY=$(curl --fail-with-body -s -X POST -H "Authorization: Bearer admin-key" $URL/v1/users/db/rf3ns:u1 | jq -r '.apikey')
+            if [[ -z "$NS_KEY" || "$NS_KEY" == "null" ]]; then
+              echo "Error: no API key returned for the namespaced user"
+              exit 1
+            fi
+            curl --fail-with-body -X POST -H "Content-Type: application/json" -H "Authorization: Bearer admin-key" \
+              -d '{"roles":["admin"],"userType":"db"}' $URL/v1/authz/users/rf3ns:u1/assign
+            # The user and its role reach every node asynchronously, so retry
+            # until the create is accepted.
+            code=""
+            for i in $(seq 1 15); do
+              code=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
+                -H "Authorization: Bearer $NS_KEY" \
+                -d '{"class": "Rf3Test", "replicationConfig": {"factor": 3}}' $URL/v1/schema)
+              if [[ "$code" == "200" ]]; then break; fi
+              echo "namespaced collection create not ready yet (HTTP $code), retry $i/15"
+              sleep 2
+            done
+            if [[ "$code" != "200" ]]; then
+              echo "Error: collection create with factor 3 failed (HTTP $code)"
+              exit 1
+            fi
+            # A factor above the namespace's home-node count is refused.
+            code=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
+              -H "Authorization: Bearer $NS_KEY" \
+              -d '{"class": "Rf4Test", "replicationConfig": {"factor": 4}}' $URL/v1/schema)
+            if [[ "$code" != "422" ]]; then
+              echo "Error: collection create with factor 4 returned HTTP $code, expected 422"
+              exit 1
+            fi
+            curl --fail-with-body -X POST -H "Content-Type: application/json" -H "Authorization: Bearer $NS_KEY" \
+              -d '{"class": "Rf3Test", "properties": {}}' $URL/v1/objects
+            set -x
+            # The operator sees the collection under its qualified name, with one shard per node.
+            nodes_with_shard=0
+            for i in $(seq 1 15); do
+              nodes_with_shard=$(curl --fail-with-body -s -H "Authorization: Bearer admin-key" "$URL/v1/nodes?output=verbose" \
+                | jq '[.nodes[] | select(any(.shards[]?; .class == "rf3ns:Rf3Test"))] | length')
+              if [[ "$nodes_with_shard" -eq 3 ]]; then break; fi
+              echo "$nodes_with_shard of 3 nodes report a shard of rf3ns:Rf3Test, retry $i/15"
+              sleep 2
+            done
+            if [[ "$nodes_with_shard" -ne 3 ]]; then
+              echo "Error: $nodes_with_shard of 3 nodes hold a shard of rf3ns:Rf3Test"
+              exit 1
+            fi
+    run-weaviate-local-k8s-namespaces-without-license:
+      needs: get-latest-weaviate-version
+      runs-on: ubuntu-latest
+      name: Verify setup fails when namespaces are enabled without a license key
+      env:
+        WORKERS: '1'
+        REPLICAS: '1'
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+      steps:
+        - name: Checkout repository
+          uses: actions/checkout@v2
+        - name: Attempt to deploy weaviate-local-k8s (should fail)
+          id: invoke-local-k8s
+          uses: ./
+          with:
+            workers: ${{ env.WORKERS }}
+            replicas: ${{ env.REPLICAS }}
+            weaviate-version: ${{ env.WEAVIATE_VERSION }}
+            rbac: 'true'
+            namespaces: 'true'
+          continue-on-error: true
+        - name: Verify deployment failed due to the missing license key
+          if: steps.invoke-local-k8s.outcome == 'success'
+          run: |
+            echo "The deployment should have failed because namespaces need a license key, but it succeeded"
+            exit 1
     run-weaviate-local-k8s-port-in-use:
       needs: get-latest-weaviate-version
       runs-on: ubuntu-latest

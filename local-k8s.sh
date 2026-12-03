@@ -74,6 +74,7 @@ DOCKER_CONFIG=${DOCKER_CONFIG:-""}
 ENABLE_RUNTIME_OVERRIDES=${ENABLE_RUNTIME_OVERRIDES:-"false"}
 RUNTIME_OVERRIDES_PATH=${RUNTIME_OVERRIDES_PATH:-"/config/overrides.yaml"}
 NAMESPACES=${NAMESPACES:-"false"}
+NAMESPACES_MAX_REPLICATION_FACTOR=${NAMESPACES_MAX_REPLICATION_FACTOR:-1}
 
 if [[ $DEBUG == "true" ]]; then
     set -x
@@ -107,6 +108,7 @@ function get_timeout() {
 
 function upgrade() {
     echo_green "upgrade # Upgrading to Weaviate ${WEAVIATE_VERSION}"
+    validate_namespaces_config
 
     # Make sure to set the right context
     kubectl config use-context kind-weaviate-k8s
@@ -158,6 +160,7 @@ function upgrade() {
     # Wait for Weaviate to be up
     # during the upgrade we don't need to wait for other modules to be ready, they should be already running
     TIMEOUT=300s
+    verify_namespaces_replication_factor
     echo_green "upgrade # Waiting (with timeout=$TIMEOUT) for Weaviate $REPLICAS node cluster to be ready"
     kubectl wait sts/weaviate -n weaviate --for jsonpath='{.status.readyReplicas}'=${REPLICAS} --timeout=${TIMEOUT}
     echo_green "upgrade # Waiting for rollout upgrade to be over"
@@ -180,6 +183,7 @@ function upgrade() {
 
 function setup() {
     echo_green "setup # Setting up Weaviate $WEAVIATE_VERSION on local k8s"
+    validate_namespaces_config
     verify_ports_available $REPLICAS
     mount_config=""
     if [ "${DOCKER_CONFIG}" != "" ]; then
@@ -285,6 +289,7 @@ EOF
         echo_green "setup # Waiting 20s for readyReplicas status to be available"
         sleep 5
     done
+    verify_namespaces_replication_factor
     echo_green "setup # Waiting (with timeout=$TIMEOUT) for Weaviate $REPLICAS node cluster to be ready"
     kubectl wait sts/weaviate -n weaviate --for jsonpath='{.status.readyReplicas}'=${REPLICAS} --timeout=${TIMEOUT}
     port_forward_to_weaviate $REPLICAS

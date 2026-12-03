@@ -131,9 +131,13 @@ inputs:
     required: false
     default: 'false'
   namespaces:
-    description: 'Enable namespaces support (virtual clusters). Automatically disables GraphQL, which is incompatible with namespaces.'
+    description: 'Enable namespaces support (virtual clusters). Disables GraphQL. Requires rbac and weaviate-license-key.'
     required: false
     default: 'false'
+  namespaces-max-replication-factor:
+    description: 'REPLICATION_MAXIMUM_FACTOR of a namespaced cluster. Weaviate v1.41.0 and older only start with 1. A value above 1 requires helm-branch pointing at a weaviate-helm branch that has namespaces.replicationMaximumFactor.'
+    required: false
+    default: '1'
 runs:
   using: 'composite'
   steps:
@@ -183,6 +187,7 @@ runs:
         MCP: ${{ inputs.mcp }}
         MCP_WRITE_ACCESS: ${{ inputs.mcp-write-access }}
         NAMESPACES: ${{ inputs.namespaces }}
+        NAMESPACES_MAX_REPLICATION_FACTOR: ${{ inputs.namespaces-max-replication-factor }}
       run: |
         # Retry configuration
         MAX_RETRIES=2
