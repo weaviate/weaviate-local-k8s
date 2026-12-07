@@ -3,13 +3,28 @@ name: Weaviate Local Kubernetes Action
 on:
   pull_request:
     types: [opened, synchronize]
+  # Manual runs can target an unreleased Weaviate image and/or weaviate-helm
+  # branch (e.g. to validate a feature before it is released) without having
+  # to pin them in this file. Pull request runs always use the defaults.
+  workflow_dispatch:
+    inputs:
+      weaviate-version:
+        description: 'Weaviate version (image tag) to test against. Empty: latest released version.'
+        required: false
+        default: ''
+      helm-branch:
+        description: 'weaviate-helm branch or tag to test against. Empty: latest (main, or the latest released chart where a job does not need main).'
+        required: false
+        default: ''
 
 jobs:
     get-latest-weaviate-version:
       runs-on: ubuntu-latest
-      name: Get latest Weaviate version
+      name: Resolve Weaviate version and Helm branch
       outputs:
-        LATEST_WEAVIATE_VERSION: ${{ steps.latest-version.outputs.latest_weaviate_version }}
+        # Taken from the workflow_dispatch inputs when given, otherwise the latest.
+        WEAVIATE_VERSION: ${{ inputs.weaviate-version || steps.latest-version.outputs.latest_weaviate_version }}
+        HELM_BRANCH: ${{ inputs.helm-branch }}
       steps:
         - name: Retrieve latest Weaviate version
           id: latest-version
@@ -21,7 +36,7 @@ jobs:
       env:
         WORKERS: '3'
         REPLICAS: '5'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
         WEAVIATE_PORT: '8080'
         WEAVIATE_GRPC_PORT: '50051'
         EXPOSE_PODS: 'false'
@@ -90,13 +105,12 @@ jobs:
       env:
         WORKERS: '3'
         REPLICAS: '6'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
         WEAVIATE_PORT: '8081'
         WEAVIATE_GRPC_PORT: '50052'
         MCP: 'true'
         MCP_WRITE_ACCESS: 'true'
-        # TODO(REMOVE BEFORE MERGE): once new weaviate-helm branch is released, remove this and use the latest version.
-        HELM_BRANCH: 'jose/namespaces'
+        HELM_BRANCH: ${{ needs.get-latest-weaviate-version.outputs.HELM_BRANCH || 'main' }}
         S3_OFFLOAD: 'true'
         MODULES: 'text2vec-model2vec'
         ENABLE_BACKUP: 'true'
@@ -417,7 +431,7 @@ jobs:
       env:
         WORKERS: '2'
         REPLICAS: '3'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
         MODULES: 'text2vec-contextionary,text2vec-model2vec'
       steps:
         - name: Checkout repository
@@ -579,7 +593,7 @@ jobs:
         WORKERS: '3'
         REPLICAS: '3'
         WEAVIATE_VERSION: "1.26.0"
-        UPGRADE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        UPGRADE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
       steps:
         - name: Checkout repository
           uses: actions/checkout@v2
@@ -647,7 +661,7 @@ jobs:
       env:
         WORKERS: '1'
         REPLICAS: '5'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
         ENABLE_BACKUP: 'true'
         COLLECTION_EXPORT: 'true'
       steps:
@@ -733,7 +747,7 @@ jobs:
       env:
         WORKERS: '1'
         REPLICAS: '3'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
       steps:
         - name: Checkout repository
           uses: actions/checkout@v2
@@ -778,7 +792,7 @@ jobs:
       env:
         WORKERS: '1'
         REPLICAS: '3'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
         EXPOSE_PODS: 'true'
       steps:
         - name: Checkout repository
@@ -961,7 +975,7 @@ jobs:
       env:
         WORKERS: '1'
         REPLICAS: '3'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
       steps:
         - name: Checkout repository
           uses: actions/checkout@v2
@@ -1030,9 +1044,9 @@ jobs:
       env:
         WORKERS: '1'
         REPLICAS: '1'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
-        # TODO(REMOVE BEFORE MERGE): once new weaviate-helm branch is released, remove this and use the latest version.
-        HELM_BRANCH: 'jose/namespaces'
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
+        # Empty (the default) deploys the latest released Helm chart.
+        HELM_BRANCH: ${{ needs.get-latest-weaviate-version.outputs.HELM_BRANCH }}
       steps:
         - name: Checkout repository
           uses: actions/checkout@v2
@@ -1045,7 +1059,7 @@ jobs:
             weaviate-version: ${{ env.WEAVIATE_VERSION }}
             rbac: 'true'
             namespaces: 'true'
-            helm-branch: ${{ env.HELM_BRANCH }} # TODO(REMOVE BEFORE MERGE): once new weaviate-helm branch is released, remove this and use the latest version.
+            helm-branch: ${{ env.HELM_BRANCH }}
         - name: Verify namespaces are enabled and GraphQL is disabled
           run: |
             set -x
@@ -1068,9 +1082,9 @@ jobs:
       env:
         WORKERS: '1'
         REPLICAS: '1'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
-        # TODO(REMOVE BEFORE MERGE): once new weaviate-helm branch is released, remove this and use the latest version.
-        HELM_BRANCH: 'jose/namespaces'
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
+        # Empty (the default) deploys the latest released Helm chart.
+        HELM_BRANCH: ${{ needs.get-latest-weaviate-version.outputs.HELM_BRANCH }}
       steps:
         - name: Checkout repository
           uses: actions/checkout@v2
@@ -1084,7 +1098,7 @@ jobs:
             namespaces: 'true'
             rbac: 'true'
             oidc: 'true'
-            helm-branch: ${{ env.HELM_BRANCH }} # TODO(REMOVE BEFORE MERGE): once new weaviate-helm branch is released, remove this and use the latest version.
+            helm-branch: ${{ env.HELM_BRANCH }}
         - name: Verify OIDC + namespaces wiring end-to-end
           run: |
             set -x
@@ -1167,7 +1181,7 @@ jobs:
       env:
         WORKERS: '1'
         REPLICAS: '1'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
       steps:
         - name: Checkout repository
           uses: actions/checkout@v2
@@ -1206,7 +1220,7 @@ jobs:
       env:
         WORKERS: '1'
         REPLICAS: '2'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
         EXPOSE_PODS: 'true'
       steps:
         - name: Checkout repository
