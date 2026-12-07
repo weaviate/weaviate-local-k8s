@@ -63,7 +63,7 @@ module deployments inherit it and would hard-repel weaviate pods.
 | MCP with write access | `MCP_ENABLED=true MCP_WRITE_ACCESS_ENABLED=true` |
 | Namespaces (virtual clusters) | `NAMESPACES=true RBAC=true WEAVIATE_LICENSE_KEY=<key or file>` (auto-disables GraphQL, enables DB users) |
 | Namespaces with replicated collections | add `NAMESPACES_MAX_REPLICATION_FACTOR=3 HELM_BRANCH=jose/namespaces-replication-max-factor` and a `stable/v1.41` preview image (see With Namespaces) |
-| Namespaces + OIDC | `NAMESPACES=true RBAC=true OIDC=true WEAVIATE_LICENSE_KEY=<key or file>` (wires `namespace_claim` / `global_principal_claim`; use `create_oidc_user.sh -G` or `-n NS`) |
+| Namespaces + OIDC | `NAMESPACES=true RBAC=true OIDC=true WEAVIATE_LICENSE_KEY=<key or file>` (with the default OIDC config, wires `namespace_claim` / `global_principal_claim`; if `AUTH_CONFIG` is provided, the custom YAML must include those claim names; use `create_oidc_user.sh -G` or `-n NS`) |
 | Test from local source | Build image + `--local-images` (see Build from Local Source) |
 
 ### Timeout Estimation
