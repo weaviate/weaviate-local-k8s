@@ -118,7 +118,7 @@ run-weaviate-local-k8s-new-feature:
   env:
     WORKERS: '2'
     REPLICAS: '3'
-    WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+    WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
     NEW_FEATURE: 'true'
   steps:
     - name: Checkout

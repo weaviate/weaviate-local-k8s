@@ -46,6 +46,19 @@ error=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:2112/metrics)
 
 ## Adding a New Test
 
+### Testing against unreleased versions
+
+Do not pin dev image tags or feature branches of weaviate-helm in `main.yml`. The workflow accepts `workflow_dispatch` inputs instead:
+
+- `weaviate-version`: image tag to test (empty: latest released version)
+- `helm-branch`: weaviate-helm branch or tag (empty: `main` for the all-params job, latest released chart for the namespaces jobs)
+
+```bash
+gh workflow run main.yml --ref <branch> -f weaviate-version=1.38.0-dev-abc1234 -f helm-branch=some/feature-branch
+```
+
+The `get-latest-weaviate-version` job resolves both and exposes them as the `WEAVIATE_VERSION` and `HELM_BRANCH` outputs. Pull request runs always use the defaults. `workflow_dispatch` only works once the workflow file with the trigger exists on the default branch.
+
 ### Step 1: Define Test Job
 
 ```yaml
@@ -56,7 +69,7 @@ run-weaviate-local-k8s-new-feature:
   env:
     WORKERS: '2'
     REPLICAS: '3'
-    WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+    WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
   steps:
     - name: Checkout
       uses: actions/checkout@v2

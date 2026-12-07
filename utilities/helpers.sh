@@ -872,10 +872,26 @@ LICEOF
             # Use default OIDC configuration
             helm_values="${helm_values} \
                 --set authentication.oidc.issuer=http://${KEYCLOAK_HOST}:9090/realms/weaviate \
-                --set authentication.oidc.username_claim=email \
+                --set authentication.oidc.username_claim=preferred_username \
                 --set authentication.oidc.groups_claim=groups \
                 --set authentication.oidc.client_id=demo \
                 --set authentication.oidc.skip_client_id_check=false"
+
+            if [[ $NAMESPACES == "true" ]]; then
+                local oidc_root_users="${OIDC_ROOT_USERS:-admin-user}"
+                local oidc_root_groups="${OIDC_ROOT_GROUPS:-}"
+
+                helm_values="${helm_values} --set authentication.oidc.namespace_claim=weaviate_namespace \
+                    --set authentication.oidc.global_principal_claim=weaviate_global_principal"
+
+                if [[ -n "$oidc_root_users" ]]; then
+                    helm_values="${helm_values} --set authorization.rbac.root_users={$oidc_root_users}"
+                fi
+
+                if [[ -n "$oidc_root_groups" ]]; then
+                    helm_values="${helm_values} --set authorization.rbac.root_groups={$oidc_root_groups}"
+                fi
+            fi
         fi
     fi
 
@@ -900,6 +916,10 @@ LICEOF
         if [[ $MCP_WRITE_ACCESS == "true" ]]; then
             helm_values="${helm_values} --set mcp.writeAccessEnabled=true"
         fi
+    fi
+
+    if [[ $NAMESPACES == "true" ]]; then
+        helm_values="${helm_values} --set namespaces.enabled=true"
     fi
 
     echo "$helm_values"
