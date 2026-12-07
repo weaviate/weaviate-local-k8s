@@ -62,7 +62,7 @@ module deployments inherit it and would hard-repel weaviate pods.
 | MCP server | `MCP_ENABLED=true` |
 | MCP with write access | `MCP_ENABLED=true MCP_WRITE_ACCESS_ENABLED=true` |
 | Namespaces (virtual clusters) | `NAMESPACES=true` (auto-disables GraphQL) |
-| Namespaces + OIDC | `NAMESPACES=true OIDC=true` (wires `namespace_claim` / `global_principal_claim`; use `create_oidc_user.sh -G` or `-n NS`) |
+| Namespaces + OIDC | `NAMESPACES=true OIDC=true` (with the default OIDC config, wires `namespace_claim` / `global_principal_claim`; if `AUTH_CONFIG` is provided, the custom YAML must include those claim names; use `create_oidc_user.sh -G` or `-n NS`) |
 | Test from local source | Build image + `--local-images` (see Build from Local Source) |
 
 ### Timeout Estimation

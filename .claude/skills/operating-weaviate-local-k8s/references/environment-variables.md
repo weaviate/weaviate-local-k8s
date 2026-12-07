@@ -114,4 +114,4 @@ All are string `"true"` / `"false"`.
 6. `rbac` and `admin_list` are mutually exclusive in Helm auth config
 7. `MCP_WRITE_ACCESS_ENABLED=true` requires `MCP_ENABLED=true`
 8. `NAMESPACES=true` automatically disables GraphQL (`DISABLE_GRAPHQL=true`) — this is enforced by Weaviate at startup
-9. `NAMESPACES=true` + `OIDC=true` requires both `namespace_claim` and `global_principal_claim` to be set; helpers.sh sets them automatically (mandatory per Weaviate startup invariant)
+9. `NAMESPACES=true` + `OIDC=true` requires both `namespace_claim` and `global_principal_claim` to be set (mandatory per Weaviate startup invariant). helpers.sh sets them automatically only when `AUTH_CONFIG` is not provided; with custom `AUTH_CONFIG`, you must set `authentication.oidc.namespace_claim` and `authentication.oidc.global_principal_claim` yourself (or adjust helpers.sh accordingly)
