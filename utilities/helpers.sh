@@ -918,19 +918,26 @@ LICEOF
             # Use default OIDC configuration
             helm_values="${helm_values} \
                 --set authentication.oidc.issuer=http://${KEYCLOAK_HOST}:9090/realms/weaviate \
-                --set authentication.oidc.username_claim=preferred_username \
+                --set authentication.oidc.username_claim=email \
                 --set authentication.oidc.groups_claim=groups \
                 --set authentication.oidc.client_id=demo \
                 --set authentication.oidc.skip_client_id_check=false"
 
             if [[ $NAMESPACES == "true" ]]; then
-                local oidc_root_users="${OIDC_ROOT_USERS:-admin-user}"
                 local oidc_root_groups="${OIDC_ROOT_GROUPS:-}"
 
                 helm_values="${helm_values} --set authentication.oidc.namespace_claim=weaviate_namespace \
                     --set authentication.oidc.global_principal_claim=weaviate_global_principal"
 
-                if [[ -n "$oidc_root_users" ]]; then
+                if [[ -n "${OIDC_ROOT_USERS:-}" ]]; then
+                    # admin-user stays a root user: the setup and upgrade health checks authenticate with admin-key.
+                    local oidc_root_users="admin-user" extra_root_users root_user
+                    IFS=',' read -ra extra_root_users <<< "$OIDC_ROOT_USERS"
+                    for root_user in "${extra_root_users[@]}"; do
+                        if [[ -n "$root_user" && "$root_user" != "admin-user" ]]; then
+                            oidc_root_users="${oidc_root_users},${root_user}"
+                        fi
+                    done
                     helm_values="${helm_values} --set authorization.rbac.root_users={$oidc_root_users}"
                 fi
 

@@ -74,12 +74,18 @@ if [ -n "$expiry" ]; then
         -H "Authorization: Bearer $ADMIN_TOKEN" \
         "http://keycloak.oidc.svc.cluster.local:9090/admin/realms/weaviate/clients?clientId=demo" | jq -r '.[0].id')
 
-    if [ -n "$CLIENT_UUID" ] && [ "$CLIENT_UUID" != "null" ]; then
-        curl --fail -s -X PUT \
-            -H "Authorization: Bearer $ADMIN_TOKEN" \
-            -H "Content-Type: application/json" \
-            -d "{\"attributes\": {\"access.token.lifespan\": \"$expiry_seconds\"}}" \
-            "http://keycloak.oidc.svc.cluster.local:9090/admin/realms/weaviate/clients/$CLIENT_UUID" > /dev/null
+    if [ -z "$CLIENT_UUID" ] || [ "$CLIENT_UUID" = "null" ]; then
+        echo "Error: Failed to find the demo client in Keycloak" >&2
+        exit 1
+    fi
+
+    if ! curl --fail -s -X PUT \
+        -H "Authorization: Bearer $ADMIN_TOKEN" \
+        -H "Content-Type: application/json" \
+        -d "{\"attributes\": {\"access.token.lifespan\": \"$expiry_seconds\"}}" \
+        "http://keycloak.oidc.svc.cluster.local:9090/admin/realms/weaviate/clients/$CLIENT_UUID" > /dev/null; then
+        echo "Error: Failed to set access.token.lifespan to $expiry_seconds on the demo client" >&2
+        exit 1
     fi
 fi
 
