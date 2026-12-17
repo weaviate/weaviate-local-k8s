@@ -61,6 +61,8 @@ Do not pin dev image tags or feature branches of weaviate-helm in `main.yml`. Th
 gh workflow run main.yml --ref <branch> -f weaviate-version=1.38.0-dev-abc1234 -f helm-branch=some/feature-branch
 ```
 
+The namespaces job with replication factor 3 is the exception: it needs a chart with `namespaces.replicationMaximumFactor` and a Weaviate build that accepts a factor above 1. Without inputs it falls back to the `jose/namespaces-replication-max-factor` chart branch (weaviate/weaviate-helm#348) and the latest `stable/v1.41` image.
+
 The `get-latest-weaviate-version` job resolves both and exposes them as the `WEAVIATE_VERSION` and `HELM_BRANCH` outputs. Pull request runs always use the defaults. `workflow_dispatch` only works once the workflow file with the trigger exists on the default branch.
 
 ### Step 1: Define Test Job
