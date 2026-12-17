@@ -55,7 +55,7 @@ fi
 
 # Only update Keycloak lifespan when -e is explicitly provided
 if [ -n "$expiry" ]; then
-    expiry_seconds=$(parse_expiry_seconds "$expiry")
+    expiry_seconds=$(parse_expiry_seconds "$expiry") || exit 1
 
     ADMIN_TOKEN=$(curl --fail -s -X POST \
         -d "grant_type=password" \
