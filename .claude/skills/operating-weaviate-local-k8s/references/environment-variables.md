@@ -73,6 +73,8 @@ All are string `"true"` / `"false"`.
 | `DEBUG` | `"false"` | Enables `set -x` in scripts | |
 | `MCP_ENABLED` | `"false"` | Enable MCP server (accessible via `/v1/mcp`) | |
 | `MCP_WRITE_ACCESS_ENABLED` | `"false"` | Enable MCP write access (object upsert) | Requires `MCP_ENABLED=true` |
+| `NAMESPACES` | `"false"` | Enable namespaces (virtual clusters). Sets `NAMESPACES_ENABLED=true` and `DISABLE_GRAPHQL=true` on the Weaviate container. Combined with `OIDC=true`, also wires `authentication.oidc.namespace_claim=weaviate_namespace` and `authentication.oidc.global_principal_claim=weaviate_global_principal` (required by Weaviate when both features are on). Also enables DB users (`authentication.db_users.enabled=true`), because namespaced users are DB users | Requires `RBAC=true` and `WEAVIATE_LICENSE_KEY`. GraphQL is incompatible with namespaces |
+| `NAMESPACES_MAX_REPLICATION_FACTOR` | `1` | Passed to the chart as `namespaces.replicationMaximumFactor` and rendered as `REPLICATION_MAXIMUM_FACTOR`. Caps the replication factor of a collection. Also the number of home nodes of a namespace created without `home_nodes` (at most the number of storage nodes). Weaviate v1.41.0 and older refuse to start a namespaced cluster unless it is 1 | Requires `NAMESPACES=true`. Above 1 requires `HELM_BRANCH` and a Weaviate build that contains weaviate/weaviate#13957 |
 | `DELETE_STS` | `"false"` | Delete StatefulSet on upgrade (destructive) | |
 
 ## Images and Modules
@@ -112,3 +114,11 @@ All are string `"true"` / `"false"`.
 5. Any of `ENABLE_BACKUP`, `S3_OFFLOAD`, `USAGE_S3` being `true` triggers MinIO deployment
 6. `rbac` and `admin_list` are mutually exclusive in Helm auth config
 7. `MCP_WRITE_ACCESS_ENABLED=true` requires `MCP_ENABLED=true`
+8. `NAMESPACES=true` automatically disables GraphQL (`DISABLE_GRAPHQL=true`) — this is enforced by Weaviate at startup
+9. `NAMESPACES=true` + `OIDC=true` requires both `namespace_claim` and `global_principal_claim` to be set (mandatory per Weaviate startup invariant). helpers.sh sets them automatically only when `AUTH_CONFIG` is not provided; with custom `AUTH_CONFIG`, you must set `authentication.oidc.namespace_claim` and `authentication.oidc.global_principal_claim` yourself (or adjust helpers.sh accordingly)
+10. `NAMESPACES=true` requires `RBAC=true`. Setup and upgrade fail before touching the cluster otherwise
+11. `NAMESPACES=true` requires `WEAVIATE_LICENSE_KEY`. Weaviate v1.40.0 and newer answer 403 on the namespace endpoints without a license. Setup and upgrade fail before touching the cluster otherwise
+12. `NAMESPACES_MAX_REPLICATION_FACTOR` must be an integer of 1 or more. A value other than 1 requires `NAMESPACES=true`
+13. `NAMESPACES_MAX_REPLICATION_FACTOR` above 1 requires `HELM_BRANCH` pointing at a weaviate-helm branch that has `namespaces.replicationMaximumFactor` (today `jose/namespaces-replication-max-factor`). Released charts (17.9.0 and older) ignore the value and render 1. After deploying, local-k8s reads `REPLICATION_MAXIMUM_FACTOR` from the StatefulSet and fails if it differs from the requested value
+14. `NAMESPACES_MAX_REPLICATION_FACTOR` above 1 requires a Weaviate build that contains weaviate/weaviate#13957. On 2026-12-03 no release has it. Only `stable/v1.41` preview images and `main` do
+15. `NAMESPACES=true` requires static API-key user names without `:`. Weaviate builds after v1.40.8 and after v1.41.0 refuse to start otherwise

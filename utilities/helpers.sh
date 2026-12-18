@@ -127,6 +127,10 @@ Environment Variables:
     MCP_ENABLED                 Enable MCP server (default: false)
     MCP_WRITE_ACCESS            Enable MCP write access (default: false)
     COLLECTION_EXPORT           Enable collection export to S3/MinIO (default: false)
+    NAMESPACES                  Enable namespaces (virtual clusters). Disables GraphQL. Needs RBAC=true and WEAVIATE_LICENSE_KEY (default: false)
+    NAMESPACES_MAX_REPLICATION_FACTOR
+                                REPLICATION_MAXIMUM_FACTOR of a namespaced cluster. Weaviate v1.41.0 and older only start with 1.
+                                A value above 1 needs HELM_BRANCH (default: 1)
     RUNTIME_OVERRIDES_PATH      Path to runtime overrides configuration file (default: "/config/overrides.yaml")
 
   Dash0 Configuration (when DASH0=true):
@@ -710,6 +714,48 @@ EOF
     done
 }
 
+function validate_namespaces_config() {
+    if [[ $NAMESPACES != "true" ]]; then
+        if [[ $NAMESPACES_MAX_REPLICATION_FACTOR != "1" ]]; then
+            echo_red "NAMESPACES_MAX_REPLICATION_FACTOR needs NAMESPACES=true"
+            exit 1
+        fi
+        return 0
+    fi
+    if [[ $RBAC != "true" ]]; then
+        echo_red "NAMESPACES=true needs RBAC=true: Weaviate refuses to start a namespaced cluster without RBAC"
+        exit 1
+    fi
+    if [[ -z $WEAVIATE_LICENSE_KEY ]]; then
+        echo_red "NAMESPACES=true needs WEAVIATE_LICENSE_KEY: Weaviate v1.40.0 and newer answer 403 on the namespace endpoints without a license key"
+        exit 1
+    fi
+    if [[ ! $NAMESPACES_MAX_REPLICATION_FACTOR =~ ^[1-9][0-9]*$ ]]; then
+        echo_red "NAMESPACES_MAX_REPLICATION_FACTOR must be an integer of 1 or more, got '$NAMESPACES_MAX_REPLICATION_FACTOR'"
+        exit 1
+    fi
+    # TODO: drop this check once a released weaviate-helm chart has
+    # namespaces.replicationMaximumFactor. Older charts ignore the value and render 1.
+    if [[ $NAMESPACES_MAX_REPLICATION_FACTOR != "1" && -z $HELM_BRANCH ]]; then
+        echo_red "NAMESPACES_MAX_REPLICATION_FACTOR above 1 needs HELM_BRANCH set to a weaviate-helm branch that has namespaces.replicationMaximumFactor"
+        exit 1
+    fi
+}
+
+# Fails when the deployed chart did not render the requested maximum factor.
+# Charts without namespaces.replicationMaximumFactor ignore the value and render 1.
+function verify_namespaces_replication_factor() {
+    if [[ $NAMESPACES != "true" ]]; then
+        return 0
+    fi
+    local rendered
+    rendered=$(kubectl get sts weaviate -n weaviate -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="REPLICATION_MAXIMUM_FACTOR")].value}')
+    if [[ $rendered != "$NAMESPACES_MAX_REPLICATION_FACTOR" ]]; then
+        echo_red "REPLICATION_MAXIMUM_FACTOR on the Weaviate StatefulSet is '$rendered', expected '$NAMESPACES_MAX_REPLICATION_FACTOR'. Set HELM_BRANCH to a weaviate-helm branch that has namespaces.replicationMaximumFactor"
+        exit 1
+    fi
+}
+
 function generate_helm_values() {
     local helm_values="--set image.tag=$WEAVIATE_VERSION \
                         --set replicas=$REPLICAS \
@@ -876,6 +922,29 @@ LICEOF
                 --set authentication.oidc.groups_claim=groups \
                 --set authentication.oidc.client_id=demo \
                 --set authentication.oidc.skip_client_id_check=false"
+
+            if [[ $NAMESPACES == "true" ]]; then
+                local oidc_root_groups="${OIDC_ROOT_GROUPS:-}"
+
+                helm_values="${helm_values} --set authentication.oidc.namespace_claim=weaviate_namespace \
+                    --set authentication.oidc.global_principal_claim=weaviate_global_principal"
+
+                if [[ -n "${OIDC_ROOT_USERS:-}" ]]; then
+                    # admin-user stays a root user: the setup and upgrade health checks authenticate with admin-key.
+                    local oidc_root_users="admin-user" extra_root_users root_user
+                    IFS=',' read -ra extra_root_users <<< "$OIDC_ROOT_USERS"
+                    for root_user in "${extra_root_users[@]}"; do
+                        if [[ -n "$root_user" && "$root_user" != "admin-user" ]]; then
+                            oidc_root_users="${oidc_root_users},${root_user}"
+                        fi
+                    done
+                    helm_values="${helm_values} --set authorization.rbac.root_users={$oidc_root_users}"
+                fi
+
+                if [[ -n "$oidc_root_groups" ]]; then
+                    helm_values="${helm_values} --set authorization.rbac.root_groups={$oidc_root_groups}"
+                fi
+            fi
         fi
     fi
 
@@ -900,6 +969,13 @@ LICEOF
         if [[ $MCP_WRITE_ACCESS == "true" ]]; then
             helm_values="${helm_values} --set mcp.writeAccessEnabled=true"
         fi
+    fi
+
+    if [[ $NAMESPACES == "true" ]]; then
+        # Namespaced users are DB users, so DB user management is always on.
+        helm_values="${helm_values} --set namespaces.enabled=true \
+            --set namespaces.replicationMaximumFactor=${NAMESPACES_MAX_REPLICATION_FACTOR} \
+            --set authentication.db_users.enabled=true"
     fi
 
     echo "$helm_values"

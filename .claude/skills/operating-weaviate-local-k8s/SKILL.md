@@ -61,6 +61,9 @@ module deployments inherit it and would hard-repel weaviate pods.
 | Custom Helm values | `VALUES_INLINE="--set key=value"` (see VALUES_INLINE section) |
 | MCP server | `MCP_ENABLED=true` |
 | MCP with write access | `MCP_ENABLED=true MCP_WRITE_ACCESS_ENABLED=true` |
+| Namespaces (virtual clusters) | `NAMESPACES=true RBAC=true WEAVIATE_LICENSE_KEY=<key or file>` (auto-disables GraphQL, enables DB users) |
+| Namespaces with replicated collections | add `NAMESPACES_MAX_REPLICATION_FACTOR=3 HELM_BRANCH=jose/namespaces-replication-max-factor` and a `stable/v1.41` preview image (see With Namespaces) |
+| Namespaces + OIDC | `NAMESPACES=true RBAC=true OIDC=true WEAVIATE_LICENSE_KEY=<key or file>` (with the default OIDC config, wires `namespace_claim` / `global_principal_claim`; if `AUTH_CONFIG` is provided, the custom YAML must include those claim names; use `create_oidc_user.sh -G` or `-n NS`) |
 | Test from local source | Build image + `--local-images` (see Build from Local Source) |
 
 ### Timeout Estimation
@@ -170,6 +173,58 @@ MCP is exposed through the Weaviate REST endpoint at `http://localhost:8080/v1/m
 ```bash
 WEAVIATE_VERSION="1.28.0" MCP_ENABLED=true MCP_WRITE_ACCESS_ENABLED=true ./local-k8s.sh setup
 ```
+
+### With Namespaces (Virtual Clusters)
+
+```bash
+WEAVIATE_VERSION="1.41.0" RBAC=true NAMESPACES=true WEAVIATE_LICENSE_KEY=<key or path to a license file> ./local-k8s.sh setup
+```
+
+Namespaces allow creating virtual clusters in a shared Weaviate infrastructure. Setting `NAMESPACES=true` automatically sets `NAMESPACES_ENABLED=true` and `DISABLE_GRAPHQL=true` on the Weaviate container — GraphQL is incompatible with namespaces and Weaviate enforces this at startup. The namespaces API is available at `http://localhost:8080/v1/namespaces`.
+
+The chart also renders `REPLICATION_MAXIMUM_FACTOR`. local-k8s enables DB users (`authentication.db_users.enabled=true`) whenever `NAMESPACES=true`, because namespaced users are DB users.
+
+Requirements. Setup and upgrade fail before touching the cluster when one is missing:
+
+- `RBAC=true`.
+- `WEAVIATE_LICENSE_KEY`. Weaviate v1.40.0 and newer answer 403 on the namespace endpoints without a license.
+
+Static API-key user names must not contain `:` on a namespaced cluster. See `references/auth-config.md`.
+
+Collections: global principals (static API keys such as `admin-key`) cannot create collections on a namespaced cluster. A namespaced user creates them by short name. The operator addresses them as `<namespace>:<Collection>`.
+
+#### Replication factor above 1
+
+`NAMESPACES_MAX_REPLICATION_FACTOR` (default `1`) is passed to the chart as `namespaces.replicationMaximumFactor` and becomes `REPLICATION_MAXIMUM_FACTOR`. It caps the replication factor of a collection. It is also the number of home nodes of a namespace created without `home_nodes`, limited to the number of storage nodes.
+
+```bash
+WORKERS=1 REPLICAS=3 WEAVIATE_VERSION="<stable/v1.41 preview tag>" RBAC=true NAMESPACES=true NAMESPACES_MAX_REPLICATION_FACTOR=3 WEAVIATE_LICENSE_KEY=<key or path to a license file> HELM_BRANCH=jose/namespaces-replication-max-factor ./local-k8s.sh setup
+```
+
+A value above 1 needs both:
+
+- A Weaviate build that contains weaviate/weaviate#13957. Weaviate v1.41.0 and older refuse to start a namespaced cluster unless the factor is 1. On 2026-12-03 no release has the change. Only `stable/v1.41` preview images and `main` have it.
+- `HELM_BRANCH` pointing at a weaviate-helm branch that has `namespaces.replicationMaximumFactor`. Today that is `jose/namespaces-replication-max-factor`. Released charts (17.9.0 and older) ignore the value and render 1.
+
+Setup and upgrade fail before touching the cluster when the factor is not an integer of 1 or more, when it is above 1 without `HELM_BRANCH`, or when it is not 1 while `NAMESPACES` is not `true`. After deploying, local-k8s reads `REPLICATION_MAXIMUM_FACTOR` from the StatefulSet and fails if it differs from the requested value.
+
+### With Namespaces + OIDC
+
+```bash
+WEAVIATE_VERSION="1.41.0" RBAC=true NAMESPACES=true OIDC=true WEAVIATE_LICENSE_KEY=<key or path to a license file> ./local-k8s.sh setup
+```
+
+Combining `NAMESPACES=true` with `OIDC=true` additionally sets `authentication.oidc.namespace_claim=weaviate_namespace` and `authentication.oidc.global_principal_claim=weaviate_global_principal` on the Weaviate config. To classify OIDC users as global operators or namespaced principals, create them with the extended `create_oidc_user.sh` flags:
+
+```bash
+# Global operator (can manage namespaces, create namespaced DB users, etc.)
+bash "$WEAVIATE_LOCAL_K8S_DIR/scripts/create_oidc_user.sh" -u admin@example.com -G
+
+# Namespaced user (scoped to namespace "customer1")
+bash "$WEAVIATE_LOCAL_K8S_DIR/scripts/create_oidc_user.sh" -u tenant1@example.com -n customer1
+```
+
+`-n` and `-G` are mutually exclusive. Users created without either flag are plain authenticated principals with no namespace and no global-operator status. See `references/auth-config.md` for full details.
 
 ### Minimal (Fastest Startup)
 
@@ -306,6 +361,9 @@ Verify: `kubectl get configmap -n weaviate weaviate-runtime-overrides -o yaml`
 3. `AUTH_CONFIG` file must exist when provided
 4. `DOCKER_CONFIG` must be absolute path (no `~`)
 5. `rbac` and `admin_list` are mutually exclusive in auth configs
+6. `NAMESPACES=true` requires `RBAC=true` and `WEAVIATE_LICENSE_KEY`
+7. `NAMESPACES_MAX_REPLICATION_FACTOR` other than 1 requires `NAMESPACES=true`
+8. `NAMESPACES_MAX_REPLICATION_FACTOR` above 1 requires `HELM_BRANCH` and a Weaviate build that contains weaviate/weaviate#13957
 
 ## VALUES_INLINE: Custom Helm Overrides
 

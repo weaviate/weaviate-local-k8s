@@ -1,6 +1,6 @@
 # Authentication Configuration
 
-RBAC, OIDC, custom AUTH_CONFIG, and dynamic users.
+RBAC, OIDC, custom AUTH_CONFIG, dynamic users, and namespaces.
 
 ## RBAC (Role-Based Access Control)
 
@@ -58,15 +58,25 @@ Deploys Keycloak (port 9090), realm `weaviate`, client `demo`, admin credentials
 
 ### Create OIDC Users
 
+The helper scripts live on the host (in `scripts/` of this repo) and hit Keycloak via the hostname `keycloak.oidc.svc.cluster.local`, which `local-k8s.sh setup` adds to `/etc/hosts` pointing at the port-forwarded Keycloak service. **Always run them from the host, not from inside the Keycloak pod** — the pod does not contain these scripts.
+
 ```bash
 # Create user (password = username by default)
-kubectl exec -n oidc deployment/keycloak -- \
-  bash /scripts/create_oidc_user.sh -u admin@example.com
+bash "$WEAVIATE_LOCAL_K8S_DIR/scripts/create_oidc_user.sh" -u admin@example.com
 
 # Create user and assign to group
-kubectl exec -n oidc deployment/keycloak -- \
-  bash /scripts/create_oidc_user.sh -u admin@example.com -g admins
+bash "$WEAVIATE_LOCAL_K8S_DIR/scripts/create_oidc_user.sh" -u admin@example.com -g admins
+
+# Create a global operator (sets weaviate_global_principal=true).
+# Only meaningful when NAMESPACES=true is also set on the cluster.
+bash "$WEAVIATE_LOCAL_K8S_DIR/scripts/create_oidc_user.sh" -u admin@example.com -G
+
+# Create a namespaced user (sets weaviate_namespace=customer1).
+# Only meaningful when NAMESPACES=true is also set on the cluster.
+bash "$WEAVIATE_LOCAL_K8S_DIR/scripts/create_oidc_user.sh" -u tenant1@example.com -n customer1
 ```
+
+`-n` and `-G` are mutually exclusive — a global operator cannot be bound to a namespace. Both flags work by setting Keycloak user attributes that the `demo` client's protocol mappers expose as JWT claims (`weaviate_namespace`, `weaviate_global_principal`). Weaviate reads those claims when `NAMESPACES_ENABLED=true` and `AUTHENTICATION_OIDC_ENABLED=true` are both set; with namespaces disabled, the attributes are simply ignored.
 
 ### Get OIDC Token
 
@@ -120,11 +130,25 @@ WEAVIATE_VERSION="1.28.0" RBAC=true DYNAMIC_USERS=true ./local-k8s.sh setup
 
 Enables runtime user management stored in Weaviate database. Users can be created/deleted/updated via API without restart.
 
+## Namespaces
+
+```bash
+WEAVIATE_VERSION="1.41.0" RBAC=true NAMESPACES=true WEAVIATE_LICENSE_KEY=<key or path to a license file> ./local-k8s.sh setup
+```
+
+`NAMESPACES=true` requires `RBAC=true` and `WEAVIATE_LICENSE_KEY`. local-k8s enables DB users (`authentication.db_users.enabled=true`) whenever `NAMESPACES=true`, because namespaced users are DB users.
+
+**Static user names:** on a namespaced cluster, static API-key user names must not contain `:`. Weaviate builds after v1.40.8 and after v1.41.0 refuse to start otherwise. Check the `users` list of a custom `AUTH_CONFIG` file.
+
+**Collections:** global principals (static API keys such as `admin-key`) cannot create collections on a namespaced cluster. A namespaced user creates them by short name. The operator addresses them as `<namespace>:<Collection>`.
+
+**Roles:** the built-in `admin` role can be assigned to a namespaced user. The qualified user id is `<namespace>:<user>`. The role is confined to that namespace.
+
 ## Helper Scripts
 
 Located in `$WEAVIATE_LOCAL_K8S_DIR/scripts/`:
 
-- **create_oidc_user.sh** `-u USERNAME [-g GROUP]` - Create Keycloak user
+- **create_oidc_user.sh** `-u USERNAME [-g GROUP] [-n NAMESPACE | -G]` - Create Keycloak user; `-n` binds to a Weaviate namespace, `-G` marks as global operator (mutually exclusive)
 - **get_user_token.sh** `-u USERNAME [-p PASSWORD]` - Get OIDC bearer token
 - **create_oidc_group.sh** `-g GROUPNAME` - Create Keycloak group
 

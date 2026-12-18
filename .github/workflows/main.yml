@@ -3,13 +3,28 @@ name: Weaviate Local Kubernetes Action
 on:
   pull_request:
     types: [opened, synchronize]
+  # Manual runs can target an unreleased Weaviate image and/or weaviate-helm
+  # branch (e.g. to validate a feature before it is released) without having
+  # to pin them in this file. Pull request runs always use the defaults.
+  workflow_dispatch:
+    inputs:
+      weaviate-version:
+        description: 'Weaviate version (image tag) to test against. Empty: latest released version.'
+        required: false
+        default: ''
+      helm-branch:
+        description: 'weaviate-helm branch or tag to test against. Empty: latest (main, or the latest released chart where a job does not need main).'
+        required: false
+        default: ''
 
 jobs:
     get-latest-weaviate-version:
       runs-on: ubuntu-latest
-      name: Get latest Weaviate version
+      name: Resolve Weaviate version and Helm branch
       outputs:
-        LATEST_WEAVIATE_VERSION: ${{ steps.latest-version.outputs.latest_weaviate_version }}
+        # Taken from the workflow_dispatch inputs when given, otherwise the latest.
+        WEAVIATE_VERSION: ${{ inputs.weaviate-version || steps.latest-version.outputs.latest_weaviate_version }}
+        HELM_BRANCH: ${{ inputs.helm-branch }}
       steps:
         - name: Retrieve latest Weaviate version
           id: latest-version
@@ -21,7 +36,7 @@ jobs:
       env:
         WORKERS: '3'
         REPLICAS: '5'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
         WEAVIATE_PORT: '8080'
         WEAVIATE_GRPC_PORT: '50051'
         EXPOSE_PODS: 'false'
@@ -90,12 +105,12 @@ jobs:
       env:
         WORKERS: '3'
         REPLICAS: '6'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
         WEAVIATE_PORT: '8081'
         WEAVIATE_GRPC_PORT: '50052'
         MCP: 'true'
         MCP_WRITE_ACCESS: 'true'
-        HELM_BRANCH: 'main'
+        HELM_BRANCH: ${{ needs.get-latest-weaviate-version.outputs.HELM_BRANCH || 'main' }}
         S3_OFFLOAD: 'true'
         MODULES: 'text2vec-model2vec'
         ENABLE_BACKUP: 'true'
@@ -108,6 +123,9 @@ jobs:
         AUTH_CONFIG: '/tmp/rbac-config.yaml'
         EXPOSE_PODS: 'true'
         WEAVIATE_LICENSE_KEY: ${{ secrets.WEAVIATE_LICENSE_KEY }}
+        # Namespaces need a license key. The secret is empty for PRs from forks,
+        # where this job runs without namespaces.
+        NAMESPACES: ${{ secrets.WEAVIATE_LICENSE_KEY != '' && 'true' || 'false' }}
         VALUES_OVERRIDE: |
           storage:
             size: 50Gi
@@ -146,14 +164,21 @@ jobs:
                 groups_claim: groups
                 client_id: demo
                 skip_client_id_check: false
+                namespace_claim: weaviate_namespace
+                global_principal_claim: weaviate_global_principal
             authorization:
               rbac:
                 enabled: true
                 root_users:
                   - admin
+                  - admin-oidc
               admin_list:
                 enabled: false
             EOF
+            # Weaviate refuses to start with these claims when namespaces are off.
+            if [[ "$NAMESPACES" != "true" ]]; then
+              sed -i '/namespace_claim:/d; /global_principal_claim:/d' /tmp/rbac-config.yaml
+            fi
         - name: Deploy weaviate-local-k8s from current branch.
           id: invoke-local-k8s
           uses: ./
@@ -182,6 +207,7 @@ jobs:
             mcp: ${{ env.MCP }}
             mcp-write-access: ${{ env.MCP_WRITE_ACCESS }}
             weaviate-license-key: ${{ env.WEAVIATE_LICENSE_KEY }}
+            namespaces: ${{ env.NAMESPACES }}
         - name: Check the configured values
           run: |
               set -ex
@@ -231,6 +257,18 @@ jobs:
               if [[ "$env_value" != "pread" ]]; then
                   echo "Error: env.PERSISTENCE_LSM_ACCESS_STRATEGY is not equal to pread. Found $env_value"
                   exit 1
+              fi
+              # The chart must render the namespaces settings on the Weaviate container.
+              if [[ "$NAMESPACES" == "true" ]]; then
+                for pair in NAMESPACES_ENABLED=true DISABLE_GRAPHQL=true REPLICATION_MAXIMUM_FACTOR=1; do
+                  name=${pair%%=*}
+                  want=${pair#*=}
+                  got=$(kubectl get sts weaviate -n weaviate -o=jsonpath="{.spec.template.spec.containers[0].env[?(@.name==\"$name\")].value}")
+                  if [[ "$got" != "$want" ]]; then
+                    echo "Error: env.$name is '$got', expected '$want'"
+                    exit 1
+                  fi
+                done
               fi
               # Verify the enterprise license key reached the pods as LICENSE_KEY.
               # Disable tracing so the key is not echoed, and only check when the
@@ -294,24 +332,73 @@ jobs:
                   echo "Error: runtime overrides ConfigMap does not contain '@every 10s'. Found: $configmap_data"
                   exit 1
               fi
-              echo "Create a collection for export"
+              # NAMESPACES is false for PRs from forks, which get no license key.
+              if [[ "$NAMESPACES" == "true" ]]; then
+                # On a namespaces-enabled cluster, schema mutations are rejected for
+                # global/static principals with "must be namespaced": only a
+                # namespaced user can create a collection, which is then stored
+                # qualified as "<namespace>:<Collection>". Collection export, by
+                # contrast, is an operator action that runs as the admin-key root
+                # user against the qualified name. So: create the collection with a
+                # namespaced user's token, but run the export as admin-key.
+                NS=exportns
+                NS_USER=export-oidc
+                # The OIDC principal is the email claim (username_claim: email) and
+                # create_oidc_user.sh sets the email to "<user>@gmail.com".
+                NS_PRINCIPAL="${NS_USER}@gmail.com"
+                echo "Register the namespace (home_nodes is optional; auto-assigned)"
+                curl --fail-with-body -X POST -H "Authorization: Bearer admin-key" \
+                  http://127.0.0.1:${{ env.WEAVIATE_PORT }}/v1/namespaces/$NS
+                echo "Create the namespaced OIDC user"
+                bash ./scripts/create_oidc_user.sh -u $NS_USER -n $NS
+                echo "Assign the built-in admin role to the namespace-qualified principal"
+                # On a namespaced cluster the built-in admin role is confined to the
+                # user's namespace. Role assignment to namespaced users requires the
+                # qualified id "<namespace>:<principal>".
+                curl --fail-with-body -X POST -H "Content-Type: application/json" \
+                  -H "Authorization: Bearer admin-key" \
+                  -d '{"roles":["admin"],"userType":"oidc"}' \
+                  http://127.0.0.1:${{ env.WEAVIATE_PORT }}/v1/authz/users/$NS:$NS_PRINCIPAL/assign
+                echo "Fetch the namespaced user's OIDC token"
+                NS_TOKEN=$(bash ./scripts/get_user_token.sh -u $NS_USER)
+                echo "Create a collection for export (namespaced user, short name)"
+                # Namespace and role propagation are asynchronous, so retry until
+                # both the namespace exists (401 clears) and the role applies (403
+                # clears) and the create returns 200.
+                code=""
+                for i in $(seq 1 15); do
+                  code=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
+                    -H "Authorization: Bearer $NS_TOKEN" \
+                    -d '{"class": "ExportTest"}' \
+                    http://127.0.0.1:${{ env.WEAVIATE_PORT }}/v1/schema)
+                  if [[ "$code" == "200" ]]; then break; fi
+                  echo "namespaced collection create not ready yet (HTTP $code), retry $i/15"
+                  sleep 2
+                done
+                if [[ "$code" != "200" ]]; then
+                  echo "Error: namespaced collection create failed (HTTP $code)"
+                  exit 1
+                fi
+                COLLECTION="$NS:ExportTest"
+              else
+                echo "Create a collection for export"
+                curl --fail-with-body -X POST -H "Content-Type: application/json" \
+                  -H "Authorization: Bearer admin-key" \
+                  -d '{"class": "ExportTest"}' \
+                  http://127.0.0.1:${{ env.WEAVIATE_PORT }}/v1/schema
+                COLLECTION=ExportTest
+              fi
+              echo "Insert an object so the export has data (operator)"
               curl --fail-with-body -X POST -H "Content-Type: application/json" \
                 -H "Authorization: Bearer admin-key" \
-                -d '{"class": "ExportTest"}' \
-                http://127.0.0.1:${{ env.WEAVIATE_PORT }}/v1/schema
-              echo "Insert an object so the export has data"
-              curl --fail-with-body -X POST -H "Content-Type: application/json" \
-                -H "Authorization: Bearer admin-key" \
-                -d '{"class": "ExportTest", "properties": {}}' \
+                -d "{\"class\": \"$COLLECTION\", \"properties\": {}}" \
                 http://127.0.0.1:${{ env.WEAVIATE_PORT }}/v1/objects
-              echo "Create a collection export"
+              echo "Create a collection export (operator)"
+              # The export API is not namespace-aware, so on a namespaced cluster
+              # include must reference the qualified collection name.
               curl --fail-with-body -X POST -H "Content-Type: application/json" \
                 -H "Authorization: Bearer admin-key" \
-                -d '{
-                    "id": "test-collection-export",
-                    "include": ["ExportTest"],
-                    "file_format": "parquet"
-                    }' \
+                -d "{\"id\": \"test-collection-export\", \"include\": [\"$COLLECTION\"], \"file_format\": \"parquet\"}" \
                 http://127.0.0.1:${{ env.WEAVIATE_PORT }}/v1/export/s3
               response=$(curl -s -H "Authorization: Bearer admin-key" http://127.0.0.1:${{ env.WEAVIATE_PORT }}/v1/export/s3/test-collection-export)
               if echo "$response" | jq -e '.status == "STARTED" or .status == "SUCCESS" or .status == "TRANSFERRING"' > /dev/null 2>&1; then
@@ -359,7 +446,7 @@ jobs:
       env:
         WORKERS: '2'
         REPLICAS: '3'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
         MODULES: 'text2vec-contextionary,text2vec-model2vec'
       steps:
         - name: Checkout repository
@@ -521,7 +608,7 @@ jobs:
         WORKERS: '3'
         REPLICAS: '3'
         WEAVIATE_VERSION: "1.26.0"
-        UPGRADE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        UPGRADE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
       steps:
         - name: Checkout repository
           uses: actions/checkout@v2
@@ -589,7 +676,7 @@ jobs:
       env:
         WORKERS: '1'
         REPLICAS: '5'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
         ENABLE_BACKUP: 'true'
         COLLECTION_EXPORT: 'true'
       steps:
@@ -675,7 +762,7 @@ jobs:
       env:
         WORKERS: '1'
         REPLICAS: '3'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
       steps:
         - name: Checkout repository
           uses: actions/checkout@v2
@@ -720,7 +807,7 @@ jobs:
       env:
         WORKERS: '1'
         REPLICAS: '3'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
         EXPOSE_PODS: 'true'
       steps:
         - name: Checkout repository
@@ -820,7 +907,18 @@ jobs:
             # Force delete pod weaviate-2
             kubectl delete pod weaviate-2 -n weaviate --force --grace-period=0
 
-            # Wait for pod to be recreated
+            # Wait for the StatefulSet to recreate the pod before waiting on
+            # readiness. --force --grace-period=0 removes the pod object
+            # instantly, so it can be briefly absent and
+            # `kubectl wait --for=condition=ready` would error out with
+            # "NotFound" instead of waiting for it to reappear.
+            for i in {1..30}; do
+              kubectl get pod weaviate-2 -n weaviate >/dev/null 2>&1 && break
+              echo "weaviate-2 not recreated yet, retry $i/30"
+              sleep 2
+            done
+
+            # Wait for pod to be ready
             kubectl wait --for=condition=ready pod/weaviate-2 -n weaviate --timeout=3m
 
             echo "Wait for Weaviate to be ready"
@@ -892,7 +990,7 @@ jobs:
       env:
         WORKERS: '1'
         REPLICAS: '3'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
       steps:
         - name: Checkout repository
           uses: actions/checkout@v2
@@ -940,16 +1038,330 @@ jobs:
                 echo "Error: Failed to authenticate with the keycloak"
                 exit 1
             fi
-            TOKEN=$( echo "$auth_info" | jq -r .access_token )
-            # Check that it possible to create a user
-            curl -s -X POST -d '{"username":"test-user", "enabled":true, "email":"test-user@example.com", "emailVerified":true, "credentials":[{"type":"password","value":"test-password"}]}' \
-            -H "Authorization: Bearer $TOKEN" \
-            -H 'Content-Type: application/json' \
-            http://keycloak.oidc.svc.cluster.local:9090/admin/realms/weaviate/users
-            if [[ $? -ne 0 ]]; then
+            # Create a plain user via the helper script. This exercises the
+            # script's no-attribute path so the realm changes for namespaces
+            # don't silently break OIDC-only flows.
+            if ! bash ./scripts/create_oidc_user.sh -u test-user; then
                 echo "Error: Failed to create a user"
                 exit 1
             fi
+            # Fetch a token for that user to confirm the demo client still
+            # issues tokens after the realm changes for namespaces.
+            TOKEN=$(bash ./scripts/get_user_token.sh -u test-user)
+            if [[ -z "$TOKEN" || "$TOKEN" == "null" ]]; then
+                echo "Error: Failed to get token for test-user"
+                exit 1
+            fi
+    run-weaviate-local-k8s-namespaces:
+      needs: get-latest-weaviate-version
+      runs-on: ubuntu-latest
+      name: Invoke weaviate-local-k8s action with namespaces enabled
+      env:
+        WORKERS: '1'
+        REPLICAS: '1'
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
+        # Namespaces need a license key. The secret is empty for PRs from forks,
+        # where the deploy and verify steps are skipped.
+        WEAVIATE_LICENSE_KEY: ${{ secrets.WEAVIATE_LICENSE_KEY }}
+        # Empty (the default) deploys the latest released Helm chart.
+        HELM_BRANCH: ${{ needs.get-latest-weaviate-version.outputs.HELM_BRANCH }}
+      steps:
+        - name: Checkout repository
+          uses: actions/checkout@v2
+        - name: Deploy weaviate-local-k8s from current branch.
+          id: invoke-local-k8s
+          if: ${{ env.WEAVIATE_LICENSE_KEY != '' }}
+          uses: ./
+          with:
+            workers: ${{ env.WORKERS }}
+            replicas: ${{ env.REPLICAS }}
+            weaviate-version: ${{ env.WEAVIATE_VERSION }}
+            rbac: 'true'
+            namespaces: 'true'
+            weaviate-license-key: ${{ env.WEAVIATE_LICENSE_KEY }}
+            helm-branch: ${{ env.HELM_BRANCH }}
+        - name: Verify namespaces are enabled and GraphQL is disabled
+          if: ${{ env.WEAVIATE_LICENSE_KEY != '' }}
+          run: |
+            set -x
+            # The chart must render the namespaces settings on the Weaviate container.
+            for pair in NAMESPACES_ENABLED=true DISABLE_GRAPHQL=true REPLICATION_MAXIMUM_FACTOR=1; do
+              name=${pair%%=*}
+              want=${pair#*=}
+              got=$(kubectl get sts weaviate -n weaviate -o=jsonpath="{.spec.template.spec.containers[0].env[?(@.name==\"$name\")].value}")
+              if [[ "$got" != "$want" ]]; then
+                echo "Error: env.$name is '$got', expected '$want'"
+                exit 1
+              fi
+            done
+            # DISABLE_GRAPHQL=true keeps the route registered but the handler
+            # rejects all requests with 410.
+            graphql_status=$(curl -s -o /dev/null -H "Authorization: Bearer admin-key" -w "%{http_code}" -X POST http://127.0.0.1:8080/v1/graphql -H "Content-Type: application/json" -d '{"query":"{__typename}"}')
+            if [[ "$graphql_status" -ne 410 ]]; then
+              echo "Error: GraphQL endpoint should be disabled (expected 410), got $graphql_status"
+              exit 1
+            fi
+            namespaces_status=$(curl -s -o /dev/null -H "Authorization: Bearer admin-key" -w "%{http_code}" http://127.0.0.1:8080/v1/namespaces)
+            if [[ "$namespaces_status" -ne 200 ]]; then
+              echo "Error: Namespaces endpoint should be reachable (expected 200), got $namespaces_status"
+              exit 1
+            fi
+    run-weaviate-local-k8s-namespaces-oidc:
+      needs: get-latest-weaviate-version
+      runs-on: ubuntu-latest
+      name: Invoke weaviate-local-k8s action with namespaces and OIDC enabled
+      env:
+        WORKERS: '1'
+        REPLICAS: '1'
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
+        # Namespaces need a license key. The secret is empty for PRs from forks,
+        # where the deploy and verify steps are skipped.
+        WEAVIATE_LICENSE_KEY: ${{ secrets.WEAVIATE_LICENSE_KEY }}
+        # Empty (the default) deploys the latest released Helm chart.
+        HELM_BRANCH: ${{ needs.get-latest-weaviate-version.outputs.HELM_BRANCH }}
+      steps:
+        - name: Checkout repository
+          uses: actions/checkout@v2
+        - name: Deploy weaviate-local-k8s from current branch.
+          id: invoke-local-k8s
+          if: ${{ env.WEAVIATE_LICENSE_KEY != '' }}
+          uses: ./
+          with:
+            workers: ${{ env.WORKERS }}
+            replicas: ${{ env.REPLICAS }}
+            weaviate-version: ${{ env.WEAVIATE_VERSION }}
+            namespaces: 'true'
+            rbac: 'true'
+            oidc: 'true'
+            weaviate-license-key: ${{ env.WEAVIATE_LICENSE_KEY }}
+            helm-branch: ${{ env.HELM_BRANCH }}
+        - name: Verify OIDC + namespaces wiring end-to-end
+          if: ${{ env.WEAVIATE_LICENSE_KEY != '' }}
+          run: |
+            set -x
+            # The chart must render the namespaces settings on the Weaviate container.
+            for pair in NAMESPACES_ENABLED=true DISABLE_GRAPHQL=true REPLICATION_MAXIMUM_FACTOR=1; do
+              name=${pair%%=*}
+              want=${pair#*=}
+              got=$(kubectl get sts weaviate -n weaviate -o=jsonpath="{.spec.template.spec.containers[0].env[?(@.name==\"$name\")].value}")
+              if [[ "$got" != "$want" ]]; then
+                echo "Error: env.$name is '$got', expected '$want'"
+                exit 1
+              fi
+            done
+            # Sanity: GraphQL must be off when namespaces are on.
+            # DISABLE_GRAPHQL=true keeps the route registered but the handler
+            # rejects all requests with 410.
+            graphql_status=$(curl -s -o /dev/null -H "Authorization: Bearer admin-key" -w "%{http_code}" -X POST http://127.0.0.1:8080/v1/graphql -H "Content-Type: application/json" -d '{"query":"{__typename}"}')
+            if [[ "$graphql_status" -ne 410 ]]; then
+              echo "Error: GraphQL endpoint should be disabled (expected 410), got $graphql_status"
+              exit 1
+            fi
+            # Create a global operator and a namespaced user via the helper
+            # script. This is the only place that exercises the new -G / -n
+            # flags and the new realm attribute mappers together.
+            if ! bash ./scripts/create_oidc_user.sh -u admin-oidc -G; then
+              echo "Error: Failed to create global operator user"
+              exit 1
+            fi
+            if ! bash ./scripts/create_oidc_user.sh -u customer1-oidc -n customer1; then
+              echo "Error: Failed to create namespaced user"
+              exit 1
+            fi
+            # Fetch tokens for both. The whole point of this job is to prove
+            # that the demo client now emits weaviate_namespace /
+            # weaviate_global_principal claims when the user has them set.
+            ADMIN_TOKEN=$(bash ./scripts/get_user_token.sh -u admin-oidc)
+            NS_TOKEN=$(bash ./scripts/get_user_token.sh -u customer1-oidc)
+            if [[ -z "$ADMIN_TOKEN" || "$ADMIN_TOKEN" == "null" ]]; then
+              echo "Error: Failed to get token for admin-oidc"
+              exit 1
+            fi
+            if [[ -z "$NS_TOKEN" || "$NS_TOKEN" == "null" ]]; then
+              echo "Error: Failed to get token for customer1-oidc"
+              exit 1
+            fi
+            # Decode the JWT payload (2nd dot-separated segment, base64url).
+            # Pad to a multiple of 4 chars before decoding.
+            decode_jwt() {
+              local payload
+              payload=$(echo -n "$1" | cut -d. -f2 | tr '_-' '/+')
+              local pad=$(( 4 - ${#payload} % 4 ))
+              [[ $pad -ne 4 ]] && payload="${payload}$(printf '=%.0s' $(seq 1 $pad))"
+              echo -n "$payload" | base64 -d 2>/dev/null
+            }
+            admin_claims=$(decode_jwt "$ADMIN_TOKEN")
+            ns_claims=$(decode_jwt "$NS_TOKEN")
+            echo "admin claims: $admin_claims"
+            echo "namespaced claims: $ns_claims"
+            # Global operator token must carry weaviate_global_principal=true
+            # and must NOT carry weaviate_namespace.
+            if [[ "$(echo "$admin_claims" | jq -r '.weaviate_global_principal')" != "true" ]]; then
+              echo "Error: admin-oidc token missing weaviate_global_principal=true claim"
+              exit 1
+            fi
+            if [[ "$(echo "$admin_claims" | jq -r '.weaviate_namespace // "absent"')" != "absent" ]]; then
+              echo "Error: admin-oidc token unexpectedly carries weaviate_namespace claim"
+              exit 1
+            fi
+            # Namespaced user token must carry weaviate_namespace=customer1
+            # and must NOT carry weaviate_global_principal.
+            if [[ "$(echo "$ns_claims" | jq -r '.weaviate_namespace')" != "customer1" ]]; then
+              echo "Error: customer1-oidc token missing weaviate_namespace=customer1 claim"
+              exit 1
+            fi
+            if [[ "$(echo "$ns_claims" | jq -r '.weaviate_global_principal // "absent"')" != "absent" ]]; then
+              echo "Error: customer1-oidc token unexpectedly carries weaviate_global_principal claim"
+              exit 1
+            fi
+            # Namespaces endpoint must be reachable (auth is anonymous-deny
+            # but the route itself must exist when NAMESPACES_ENABLED=true).
+            namespaces_status=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/v1/namespaces -H "Authorization: Bearer $ADMIN_TOKEN")
+            if [[ "$namespaces_status" -ne 200 && "$namespaces_status" -ne 403 ]]; then
+              echo "Error: /v1/namespaces returned $namespaces_status (expected 200 or 403)"
+              exit 1
+            fi
+    run-weaviate-local-k8s-namespaces-rf3:
+      needs: get-latest-weaviate-version
+      runs-on: ubuntu-latest
+      name: Invoke weaviate-local-k8s action with namespaces and replication factor 3
+      env:
+        WORKERS: '1'
+        REPLICAS: '3'
+        # Released charts ignore namespaces.replicationMaximumFactor, so without a
+        # helm-branch input this job deploys the branch of weaviate/weaviate-helm#348.
+        # TODO: drop the fallback once a released chart has the value.
+        HELM_BRANCH: ${{ needs.get-latest-weaviate-version.outputs.HELM_BRANCH || 'jose/namespaces-replication-max-factor' }}
+        # Namespaces need a license key. The secret is empty for PRs from forks,
+        # where every step after the checkout is skipped.
+        WEAVIATE_LICENSE_KEY: ${{ secrets.WEAVIATE_LICENSE_KEY }}
+      steps:
+        - name: Checkout repository
+          uses: actions/checkout@v2
+        # No Weaviate release accepts REPLICATION_MAXIMUM_FACTOR above 1 on a
+        # namespaced cluster yet, so deploy the latest stable/v1.41 build.
+        # TODO: use the latest release once a v1.41 tag contains weaviate/weaviate#13957.
+        - name: Resolve the latest stable/v1.41 image
+          id: branch-image
+          if: ${{ env.WEAVIATE_LICENSE_KEY != '' }}
+          uses: weaviate/github-common-actions/.github/actions/get-branch-docker-tag@main
+          with:
+            branch: stable/v1.41
+            gh_token: ${{ secrets.GITHUB_TOKEN }}
+        - name: Deploy weaviate-local-k8s from current branch.
+          id: invoke-local-k8s
+          if: ${{ env.WEAVIATE_LICENSE_KEY != '' }}
+          uses: ./
+          with:
+            workers: ${{ env.WORKERS }}
+            replicas: ${{ env.REPLICAS }}
+            weaviate-version: ${{ inputs.weaviate-version || steps.branch-image.outputs.docker_tag }}
+            rbac: 'true'
+            namespaces: 'true'
+            namespaces-max-replication-factor: '3'
+            weaviate-license-key: ${{ env.WEAVIATE_LICENSE_KEY }}
+            helm-branch: ${{ env.HELM_BRANCH }}
+        - name: Verify a namespaced collection gets a replica on each node
+          if: ${{ env.WEAVIATE_LICENSE_KEY != '' }}
+          run: |
+            set -x
+            URL=http://127.0.0.1:8080
+            got=$(kubectl get sts weaviate -n weaviate -o=jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="REPLICATION_MAXIMUM_FACTOR")].value}')
+            if [[ "$got" != "3" ]]; then
+              echo "Error: env.REPLICATION_MAXIMUM_FACTOR is '$got', expected '3'"
+              exit 1
+            fi
+            # Requests go through the service and can reach any of the three pods.
+            # A pod that has not applied the previous change yet refuses the next
+            # one, so every call that depends on an earlier one is retried.
+            retry() {
+              local i
+              for i in $(seq 1 15); do
+                if "$@"; then return 0; fi
+                echo "not ready yet, retry $i/15"
+                sleep 2
+              done
+              return 1
+            }
+            # A namespace created without home_nodes gets REPLICATION_MAXIMUM_FACTOR home nodes.
+            home_nodes=$(curl --fail-with-body -s -X POST -H "Authorization: Bearer admin-key" $URL/v1/namespaces/rf3ns | jq '.home_nodes | length')
+            if [[ "$home_nodes" -ne 3 ]]; then
+              echo "Error: namespace rf3ns has $home_nodes home nodes, expected 3"
+              exit 1
+            fi
+            # Only a namespaced user can create a collection. Hide its key from the trace.
+            set +x
+            create_user() {
+              NS_KEY=$(curl -s -X POST -H "Authorization: Bearer admin-key" $URL/v1/users/db/rf3ns:u1 | jq -r '.apikey // empty')
+              [[ -n "$NS_KEY" ]]
+            }
+            if ! retry create_user; then
+              echo "Error: no API key returned for the namespaced user"
+              exit 1
+            fi
+            assign_admin() {
+              curl -s --fail -o /dev/null -X POST -H "Content-Type: application/json" -H "Authorization: Bearer admin-key" \
+                -d '{"roles":["admin"],"userType":"db"}' $URL/v1/authz/users/rf3ns:u1/assign
+            }
+            if ! retry assign_admin; then
+              echo "Error: assigning the admin role to rf3ns:u1 failed"
+              exit 1
+            fi
+            create_collection() {
+              code=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
+                -H "Authorization: Bearer $NS_KEY" \
+                -d '{"class": "Rf3Test", "replicationConfig": {"factor": 3}}' $URL/v1/schema)
+              [[ "$code" == "200" ]]
+            }
+            if ! retry create_collection; then
+              echo "Error: collection create with factor 3 failed (HTTP $code)"
+              exit 1
+            fi
+            # A factor above the namespace's home-node count is refused.
+            code=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
+              -H "Authorization: Bearer $NS_KEY" \
+              -d '{"class": "Rf4Test", "replicationConfig": {"factor": 4}}' $URL/v1/schema)
+            if [[ "$code" != "422" ]]; then
+              echo "Error: collection create with factor 4 returned HTTP $code, expected 422"
+              exit 1
+            fi
+            set -x
+            # The operator sees the collection under its qualified name, with one shard per node.
+            shard_on_each_node() {
+              nodes_with_shard=$(curl -s -H "Authorization: Bearer admin-key" "$URL/v1/nodes?output=verbose" \
+                | jq '[.nodes[]? | select(any(.shards[]?; .class == "rf3ns:Rf3Test"))] | length')
+              [[ "$nodes_with_shard" == "3" ]]
+            }
+            if ! retry shard_on_each_node; then
+              echo "Error: $nodes_with_shard of 3 nodes hold a shard of rf3ns:Rf3Test"
+              exit 1
+            fi
+    run-weaviate-local-k8s-namespaces-without-license:
+      needs: get-latest-weaviate-version
+      runs-on: ubuntu-latest
+      name: Verify setup fails when namespaces are enabled without a license key
+      env:
+        WORKERS: '1'
+        REPLICAS: '1'
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
+      steps:
+        - name: Checkout repository
+          uses: actions/checkout@v2
+        - name: Attempt to deploy weaviate-local-k8s (should fail)
+          id: invoke-local-k8s
+          uses: ./
+          with:
+            workers: ${{ env.WORKERS }}
+            replicas: ${{ env.REPLICAS }}
+            weaviate-version: ${{ env.WEAVIATE_VERSION }}
+            rbac: 'true'
+            namespaces: 'true'
+          continue-on-error: true
+        - name: Verify deployment failed due to the missing license key
+          if: steps.invoke-local-k8s.outcome == 'success'
+          run: |
+            echo "The deployment should have failed because namespaces need a license key, but it succeeded"
+            exit 1
     run-weaviate-local-k8s-port-in-use:
       needs: get-latest-weaviate-version
       runs-on: ubuntu-latest
@@ -957,7 +1369,7 @@ jobs:
       env:
         WORKERS: '1'
         REPLICAS: '1'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
       steps:
         - name: Checkout repository
           uses: actions/checkout@v2
@@ -996,7 +1408,7 @@ jobs:
       env:
         WORKERS: '1'
         REPLICAS: '2'
-        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.LATEST_WEAVIATE_VERSION }}
+        WEAVIATE_VERSION: ${{ needs.get-latest-weaviate-version.outputs.WEAVIATE_VERSION }}
         EXPOSE_PODS: 'true'
       steps:
         - name: Checkout repository
