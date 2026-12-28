@@ -141,7 +141,7 @@ The environment variables that can be passed are:
 - **WEAVIATE_PORT**
 - **WEAVIATE_GRPC_PORT**
 - **WEAVIATE_VERSION**
-- **WEAVIATE_IMAGE_REGISTRY**: the registry and repo that has `WEAVIATE_VERSION`. Default: found from the tag, `cr.weaviate.io/semitechnologies/weaviate` for a release and `docker.io/semitechnologies/weaviate-dev` for a branch or PR image (one from before `weaviate-dev` existed falls back to the release repo). Not used with `--local-images`.
+- **WEAVIATE_IMAGE_REGISTRY**: the registry and repo that has `WEAVIATE_VERSION`. Default: found from the tag, `cr.weaviate.io/semitechnologies/weaviate` for a release and `docker.io/semitechnologies/weaviate-dev` for a branch or PR image (one from before `weaviate-dev` existed falls back to the release repo). Not used with `--local-images`. The image found from the tag is only a default: an `image.registry` or `image.repo` in `values-override.yaml` (the action's `values-override` input) or `VALUES_INLINE` wins. A `WEAVIATE_IMAGE_REGISTRY` you set wins over `values-override.yaml`.
 - **WORKERS**
 - **REPLICAS**
 - **HELM_BRANCH**

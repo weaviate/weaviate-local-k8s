@@ -27,7 +27,7 @@ inputs:
     required: false
     default: 'latest'
   weaviate-image-registry:
-    description: 'The Docker registry and repository that has weaviate-version. Empty: found from the tag, cr.weaviate.io/semitechnologies/weaviate for a release and docker.io/semitechnologies/weaviate-dev for a branch or PR image.'
+    description: 'The Docker registry and repository that has weaviate-version. Empty: found from the tag, cr.weaviate.io/semitechnologies/weaviate for a release and docker.io/semitechnologies/weaviate-dev for a branch or PR image; an image.registry or image.repo in values-override or values-inline then wins.'
     required: false
     default: ''
   helm-branch:

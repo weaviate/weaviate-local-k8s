@@ -1222,8 +1222,9 @@ function default_weaviate_image_registry() {
     esac
 }
 
-# Prints the Helm flags that make the chart pull the image from WEAVIATE_IMAGE_REGISTRY.
-function weaviate_image_helm_values() {
+# Splits WEAVIATE_IMAGE_REGISTRY into the chart's image.registry and image.repo, printed
+# as "<registry> <repo>".
+function weaviate_image_registry_and_repo() {
     local registry="${WEAVIATE_IMAGE_REGISTRY%%/*}"
     local repo="${WEAVIATE_IMAGE_REGISTRY#*/}"
     # A dotted host, host:port, or localhost denotes an explicit registry.
@@ -1231,7 +1232,27 @@ function weaviate_image_helm_values() {
         registry="docker.io"
         repo="$WEAVIATE_IMAGE_REGISTRY"
     fi
+    echo "$registry $repo"
+}
+
+# Prints the Helm flags that make the chart pull the image from WEAVIATE_IMAGE_REGISTRY.
+# For a WEAVIATE_IMAGE_REGISTRY the caller set: --set wins over values-override.yaml.
+function weaviate_image_helm_values() {
+    local registry repo
+    read -r registry repo <<< "$(weaviate_image_registry_and_repo)"
     echo "--set image.registry=${registry} --set image.repo=${repo}"
+}
+
+# Writes WEAVIATE_IMAGE_REGISTRY to a Helm values file and prints the -f flag for it.
+# For a WEAVIATE_IMAGE_REGISTRY found from the tag: passed before values-override.yaml,
+# it is only a default, so an image.registry or image.repo in values-override.yaml or
+# VALUES_INLINE (a private mirror, for example) still wins. A --set would override both.
+function weaviate_image_helm_defaults_file() {
+    local file="/tmp/weaviate-image-defaults.yaml"
+    local registry repo
+    read -r registry repo <<< "$(weaviate_image_registry_and_repo)"
+    printf 'image:\n  registry: "%s"\n  repo: "%s"\n' "$registry" "$repo" > "$file"
+    echo "-f $file"
 }
 
 # Function to check if an image exists locally, and if not, pull it

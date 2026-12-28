@@ -43,8 +43,18 @@ WEAVIATE_IMAGE_PREFIX=${WEAVIATE_IMAGE_PREFIX:-semitechnologies}
 # The registry and repo that has WEAVIATE_VERSION. Default: found from the tag, see
 # default_weaviate_image_registry. Not looked up for clean and --local-images, which don't pull it.
 WEAVIATE_IMAGE_REGISTRY=${WEAVIATE_IMAGE_REGISTRY:-""}
-if [[ -z "$WEAVIATE_IMAGE_REGISTRY" && ( "${1:-}" == "setup" || "${1:-}" == "upgrade" ) && "${2:-}" != "--local-images" ]]; then
-    WEAVIATE_IMAGE_REGISTRY=$(default_weaviate_image_registry)
+# Helm flags for WEAVIATE_IMAGE_REGISTRY. One the caller set is passed with --set. One
+# found from the tag is only a default, passed in a values file that values-override.yaml
+# and VALUES_INLINE override.
+IMAGE_REGISTRY_INLINE=""
+IMAGE_REGISTRY_DEFAULTS=""
+if [[ "${1:-}" == "setup" || "${1:-}" == "upgrade" ]] && [[ "${2:-}" != "--local-images" ]]; then
+    if [[ -n "$WEAVIATE_IMAGE_REGISTRY" ]]; then
+        IMAGE_REGISTRY_INLINE=$(weaviate_image_helm_values)
+    else
+        WEAVIATE_IMAGE_REGISTRY=$(default_weaviate_image_registry)
+        IMAGE_REGISTRY_DEFAULTS=$(weaviate_image_helm_defaults_file)
+    fi
 fi
 MODULES=${MODULES:-""}
 ENABLE_BACKUP=${ENABLE_BACKUP:-"false"}
@@ -126,7 +136,7 @@ function upgrade() {
         VALUES_INLINE="$VALUES_INLINE --set imagePullPolicy=Never --set image.registry=docker.io"
     else
         # Put in front, so that an image.registry or image.repo passed in VALUES_INLINE still wins.
-        VALUES_INLINE="$(weaviate_image_helm_values) $VALUES_INLINE"
+        VALUES_INLINE="$IMAGE_REGISTRY_INLINE $VALUES_INLINE"
     fi
 
     if [[ $need_minio == "true" ]]; then
@@ -150,10 +160,12 @@ function upgrade() {
 
     HELM_VALUES=$(generate_helm_values)
 
-    VALUES_OVERRIDE=""
+    # Empty, or the values file with the image found from the tag. First, so that
+    # values-override.yaml wins.
+    VALUES_OVERRIDE="$IMAGE_REGISTRY_DEFAULTS"
     # Check if values-override.yaml file exists
     if [ -f "${CURRENT_DIR}/values-override.yaml" ]; then
-        VALUES_OVERRIDE="-f ${CURRENT_DIR}/values-override.yaml"
+        VALUES_OVERRIDE="$VALUES_OVERRIDE -f ${CURRENT_DIR}/values-override.yaml"
     fi
 
     echo_green "upgrade # Upgrading weaviate-helm with values: \n\
@@ -229,7 +241,7 @@ EOF
         VALUES_INLINE="$VALUES_INLINE --set imagePullPolicy=Never --set image.registry=docker.io"
     else
         # Put in front, so that an image.registry or image.repo passed in VALUES_INLINE still wins.
-        VALUES_INLINE="$(weaviate_image_helm_values) $VALUES_INLINE"
+        VALUES_INLINE="$IMAGE_REGISTRY_INLINE $VALUES_INLINE"
     fi
 
     # Create namespace
@@ -270,10 +282,12 @@ EOF
         setup_dash0
     fi
 
-    VALUES_OVERRIDE=""
+    # Empty, or the values file with the image found from the tag. First, so that
+    # values-override.yaml wins.
+    VALUES_OVERRIDE="$IMAGE_REGISTRY_DEFAULTS"
     # Check if values-override.yaml file exists
     if [ -f "${CURRENT_DIR}/values-override.yaml" ]; then
-        VALUES_OVERRIDE="-f ${CURRENT_DIR}/values-override.yaml"
+        VALUES_OVERRIDE="$VALUES_OVERRIDE -f ${CURRENT_DIR}/values-override.yaml"
     fi
 
     HELM_VALUES=$(generate_helm_values)

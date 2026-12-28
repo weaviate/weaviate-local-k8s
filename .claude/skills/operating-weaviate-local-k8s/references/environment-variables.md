@@ -82,7 +82,7 @@ All are string `"true"` / `"false"`.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `WEAVIATE_IMAGE_PREFIX` | `"semitechnologies"` | Docker registry prefix |
-| `WEAVIATE_IMAGE_REGISTRY` | found from the tag | Registry and repo that has `WEAVIATE_VERSION`: `cr.weaviate.io/semitechnologies/weaviate` for a release, `docker.io/semitechnologies/weaviate-dev` for a branch or PR image |
+| `WEAVIATE_IMAGE_REGISTRY` | found from the tag | Registry and repo that has `WEAVIATE_VERSION`: `cr.weaviate.io/semitechnologies/weaviate` for a release, `docker.io/semitechnologies/weaviate-dev` for a branch or PR image. The image found from the tag is only a default: an `image.registry` or `image.repo` in `values-override.yaml` (the action's `values-override` input) or `VALUES_INLINE` wins. A `WEAVIATE_IMAGE_REGISTRY` you set wins over `values-override.yaml`. |
 | `MODULES` | `""` | Comma-separated module list |
 | `DOCKER_CONFIG` | `""` | Docker config file for pull secrets (absolute path, no `~`) |
 
