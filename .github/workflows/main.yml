@@ -1228,10 +1228,11 @@ jobs:
       env:
         WORKERS: '1'
         REPLICAS: '3'
-        # Released charts ignore namespaces.replicationMaximumFactor, so without a
-        # helm-branch input this job deploys the branch of weaviate/weaviate-helm#348.
+        # Released charts ignore namespaces.replicationMaximumFactor (added on main
+        # by weaviate/weaviate-helm#348), so without a helm-branch input this job
+        # deploys weaviate-helm main.
         # TODO: drop the fallback once a released chart has the value.
-        HELM_BRANCH: ${{ needs.get-latest-weaviate-version.outputs.HELM_BRANCH || 'jose/namespaces-replication-max-factor' }}
+        HELM_BRANCH: ${{ needs.get-latest-weaviate-version.outputs.HELM_BRANCH || 'main' }}
         # Namespaces need a license key. The secret is empty for PRs from forks,
         # where every step after the checkout is skipped.
         WEAVIATE_LICENSE_KEY: ${{ secrets.WEAVIATE_LICENSE_KEY }}

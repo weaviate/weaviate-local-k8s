@@ -62,7 +62,7 @@ module deployments inherit it and would hard-repel weaviate pods.
 | MCP server | `MCP_ENABLED=true` |
 | MCP with write access | `MCP_ENABLED=true MCP_WRITE_ACCESS_ENABLED=true` |
 | Namespaces (virtual clusters) | `NAMESPACES=true RBAC=true WEAVIATE_LICENSE_KEY=<key or file>` (auto-disables GraphQL, enables DB users) |
-| Namespaces with replicated collections | add `NAMESPACES_MAX_REPLICATION_FACTOR=3 HELM_BRANCH=jose/namespaces-replication-max-factor` and a `stable/v1.41` preview image (see With Namespaces) |
+| Namespaces with replicated collections | add `NAMESPACES_MAX_REPLICATION_FACTOR=3 HELM_BRANCH=main` and a `stable/v1.41` preview image (see With Namespaces) |
 | Namespaces + OIDC | `NAMESPACES=true RBAC=true OIDC=true WEAVIATE_LICENSE_KEY=<key or file>` (with the default OIDC config, wires `namespace_claim` / `global_principal_claim`; if `AUTH_CONFIG` is provided, the custom YAML must include those claim names; use `create_oidc_user.sh -G` or `-n NS`) |
 | Test from local source | Build image + `--local-images` (see Build from Local Source) |
 
@@ -198,13 +198,13 @@ Collections: global principals (static API keys such as `admin-key`) cannot crea
 `NAMESPACES_MAX_REPLICATION_FACTOR` (default `1`) is passed to the chart as `namespaces.replicationMaximumFactor` and becomes `REPLICATION_MAXIMUM_FACTOR`. It caps the replication factor of a collection. It is also the number of home nodes of a namespace created without `home_nodes`, limited to the number of storage nodes.
 
 ```bash
-WORKERS=1 REPLICAS=3 WEAVIATE_VERSION="<stable/v1.41 preview tag>" RBAC=true NAMESPACES=true NAMESPACES_MAX_REPLICATION_FACTOR=3 WEAVIATE_LICENSE_KEY=<key or path to a license file> HELM_BRANCH=jose/namespaces-replication-max-factor ./local-k8s.sh setup
+WORKERS=1 REPLICAS=3 WEAVIATE_VERSION="<stable/v1.41 preview tag>" RBAC=true NAMESPACES=true NAMESPACES_MAX_REPLICATION_FACTOR=3 WEAVIATE_LICENSE_KEY=<key or path to a license file> HELM_BRANCH=main ./local-k8s.sh setup
 ```
 
 A value above 1 needs both:
 
 - A Weaviate build that contains weaviate/weaviate#13957. Weaviate v1.41.0 and older refuse to start a namespaced cluster unless the factor is 1. On 2026-12-03 no release has the change. Only `stable/v1.41` preview images and `main` have it.
-- `HELM_BRANCH` pointing at a weaviate-helm branch that has `namespaces.replicationMaximumFactor`. Today that is `jose/namespaces-replication-max-factor`. Released charts (17.9.0 and older) ignore the value and render 1.
+- `HELM_BRANCH` pointing at a weaviate-helm branch that has `namespaces.replicationMaximumFactor`. Today that is `main`. Released charts (17.9.1 and older) ignore the value and render 1.
 
 Setup and upgrade fail before touching the cluster when the factor is not an integer of 1 or more, when it is above 1 without `HELM_BRANCH`, or when it is not 1 while `NAMESPACES` is not `true`. After deploying, local-k8s reads `REPLICATION_MAXIMUM_FACTOR` from the StatefulSet and fails if it differs from the requested value.
 
