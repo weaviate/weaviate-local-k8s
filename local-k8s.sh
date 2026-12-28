@@ -43,7 +43,7 @@ WEAVIATE_IMAGE_PREFIX=${WEAVIATE_IMAGE_PREFIX:-semitechnologies}
 # The registry and repo that has WEAVIATE_VERSION. Default: found from the tag, see
 # default_weaviate_image_registry. Not looked up for clean and --local-images, which don't pull it.
 WEAVIATE_IMAGE_REGISTRY=${WEAVIATE_IMAGE_REGISTRY:-""}
-if [[ -z "$WEAVIATE_IMAGE_REGISTRY" && "${1:-}" != "clean" && "${2:-}" != "--local-images" ]]; then
+if [[ -z "$WEAVIATE_IMAGE_REGISTRY" && ( "${1:-}" == "setup" || "${1:-}" == "upgrade" ) && "${2:-}" != "--local-images" ]]; then
     WEAVIATE_IMAGE_REGISTRY=$(default_weaviate_image_registry)
 fi
 MODULES=${MODULES:-""}
