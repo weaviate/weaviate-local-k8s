@@ -1226,8 +1226,8 @@ function default_weaviate_image_registry() {
 function weaviate_image_helm_values() {
     local registry="${WEAVIATE_IMAGE_REGISTRY%%/*}"
     local repo="${WEAVIATE_IMAGE_REGISTRY#*/}"
-    # No registry host in front, as in semitechnologies/weaviate-dev: Docker Hub.
-    if [[ "$WEAVIATE_IMAGE_REGISTRY" != */*/* ]]; then
+    # A dotted host, host:port, or localhost denotes an explicit registry.
+    if [[ "$WEAVIATE_IMAGE_REGISTRY" != */* || ( "$registry" != *.* && "$registry" != *:* && "$registry" != "localhost" ) ]]; then
         registry="docker.io"
         repo="$WEAVIATE_IMAGE_REGISTRY"
     fi
