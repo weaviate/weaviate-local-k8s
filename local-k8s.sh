@@ -40,6 +40,12 @@ PROFILER_PORT=${PROFILER_PORT:-6060}
 MINIO_PORT=${MINIO_PORT:-9000}
 EXPOSE_PODS=${EXPOSE_PODS:-"true"}
 WEAVIATE_IMAGE_PREFIX=${WEAVIATE_IMAGE_PREFIX:-semitechnologies}
+# The registry and repo that has WEAVIATE_VERSION. Default: found from the tag, see
+# default_weaviate_image_registry. Not looked up for clean and --local-images, which don't pull it.
+WEAVIATE_IMAGE_REGISTRY=${WEAVIATE_IMAGE_REGISTRY:-""}
+if [[ -z "$WEAVIATE_IMAGE_REGISTRY" && "${1:-}" != "clean" && "${2:-}" != "--local-images" ]]; then
+    WEAVIATE_IMAGE_REGISTRY=$(default_weaviate_image_registry)
+fi
 MODULES=${MODULES:-""}
 ENABLE_BACKUP=${ENABLE_BACKUP:-"false"}
 COLLECTION_EXPORT=${COLLECTION_EXPORT:-"false"}
@@ -107,7 +113,7 @@ function get_timeout() {
 }
 
 function upgrade() {
-    echo_green "upgrade # Upgrading to Weaviate ${WEAVIATE_VERSION}"
+    echo_green "upgrade # Upgrading to Weaviate ${WEAVIATE_VERSION}${WEAVIATE_IMAGE_REGISTRY:+ from ${WEAVIATE_IMAGE_REGISTRY}}"
     validate_namespaces_config
 
     # Make sure to set the right context
@@ -118,6 +124,9 @@ function upgrade() {
         use_local_images
         # Make sure that the image.registry doesn't point to cr.weaviate.io, otherwise the local images won't be used
         VALUES_INLINE="$VALUES_INLINE --set imagePullPolicy=Never --set image.registry=docker.io"
+    else
+        # Put in front, so that an image.registry or image.repo passed in VALUES_INLINE still wins.
+        VALUES_INLINE="$(weaviate_image_helm_values) $VALUES_INLINE"
     fi
 
     if [[ $need_minio == "true" ]]; then
@@ -182,7 +191,7 @@ function upgrade() {
 
 
 function setup() {
-    echo_green "setup # Setting up Weaviate $WEAVIATE_VERSION on local k8s"
+    echo_green "setup # Setting up Weaviate $WEAVIATE_VERSION${WEAVIATE_IMAGE_REGISTRY:+ from ${WEAVIATE_IMAGE_REGISTRY}} on local k8s"
     validate_namespaces_config
     verify_ports_available $REPLICAS
     mount_config=""
@@ -218,6 +227,9 @@ EOF
         use_local_images
         # Make sure that the image.registry doesn't point to cr.weaviate.io, otherwise the local images won't be used
         VALUES_INLINE="$VALUES_INLINE --set imagePullPolicy=Never --set image.registry=docker.io"
+    else
+        # Put in front, so that an image.registry or image.repo passed in VALUES_INLINE still wins.
+        VALUES_INLINE="$(weaviate_image_helm_values) $VALUES_INLINE"
     fi
 
     # Create namespace
