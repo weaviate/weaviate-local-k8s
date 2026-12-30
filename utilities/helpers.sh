@@ -102,6 +102,9 @@ Environment Variables:
     WORKERS              Number of worker nodes in the Kind cluster (default: 0)
     REPLICAS            Number of Weaviate replicas to deploy (default: 1)
     WEAVIATE_VERSION    Specific Weaviate version to deploy (required)
+    WEAVIATE_IMAGE_REGISTRY  Registry and repo that has WEAVIATE_VERSION (default: found
+                        from the tag: cr.weaviate.io/semitechnologies/weaviate for releases,
+                        docker.io/semitechnologies/weaviate-dev for branch and PR images)
     EXPOSE_PODS         Expose the Weaviate pods on the host, for http (starts in 8081), grpc (starts in 50052), metrics (starts in 2113) and profiler (starts in 6061) ports, (default: true)
     DEBUG                Run the script in debug mode (set -x) (default: false)
     DOCKER_CONFIG       Docker configuration file for the Kind cluster. Use after 'docker login' with your config file to allow KInD to access image pull secrets and avoid dockerhub rate limits. Often, this config can be found at /home/<user>/.docker/config.json. The path must NOT include ~.
@@ -1186,6 +1189,70 @@ function startup_keycloak() {
 function wait_for_keycloak() {
     kubectl wait --for=condition=available deployment/keycloak -n oidc --timeout=120s
     echo_green "Keycloak is ready"
+}
+
+# Prints the default for WEAVIATE_IMAGE_REGISTRY: the registry and repo that has the
+# WEAVIATE_VERSION tag.
+#
+#   1.41.0               cr.weaviate.io/semitechnologies/weaviate (the chart default)
+#   1.42.0-dev-61bce21   docker.io/semitechnologies/weaviate-dev
+#
+# Releases are in semitechnologies/weaviate, branch and PR images in weaviate-dev, which
+# cr.weaviate.io does not serve. Branch and PR images from before weaviate-dev existed are
+# only in the release repo, so a tag that weaviate-dev does not have falls back to it.
+function default_weaviate_image_registry() {
+    local release_repo="cr.weaviate.io/semitechnologies/weaviate"
+    local tag="${WEAVIATE_VERSION:-}"
+    local release_tag='^(latest|[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.?[0-9]+)?)$'
+    if [[ -z "$tag" || "$tag" =~ $release_tag ]]; then
+        echo "$release_repo"
+        return 0
+    fi
+    local url="https://hub.docker.com/v2/repositories/semitechnologies/weaviate-dev/tags/${tag}"
+    local status
+    status=$(curl -s -o /dev/null -w '%{http_code}' --retry 5 --retry-delay 2 --retry-all-errors --max-time 20 "$url") || true
+    case "$status" in
+        200) echo "docker.io/semitechnologies/weaviate-dev" ;;
+        404) echo "$release_repo" ;;
+        *)
+            # A guess could deploy the wrong image, or fail later with an unrelated pull error.
+            echo "Cannot tell which repo has Weaviate ${tag}: HTTP ${status} from ${url}. Set WEAVIATE_IMAGE_REGISTRY to skip the lookup." >&2
+            return 1
+            ;;
+    esac
+}
+
+# Splits WEAVIATE_IMAGE_REGISTRY into the chart's image.registry and image.repo, printed
+# as "<registry> <repo>".
+function weaviate_image_registry_and_repo() {
+    local registry="${WEAVIATE_IMAGE_REGISTRY%%/*}"
+    local repo="${WEAVIATE_IMAGE_REGISTRY#*/}"
+    # A dotted host, host:port, or localhost denotes an explicit registry.
+    if [[ "$WEAVIATE_IMAGE_REGISTRY" != */* || ( "$registry" != *.* && "$registry" != *:* && "$registry" != "localhost" ) ]]; then
+        registry="docker.io"
+        repo="$WEAVIATE_IMAGE_REGISTRY"
+    fi
+    echo "$registry $repo"
+}
+
+# Prints the Helm flags that make the chart pull the image from WEAVIATE_IMAGE_REGISTRY.
+# For a WEAVIATE_IMAGE_REGISTRY the caller set: --set wins over values-override.yaml.
+function weaviate_image_helm_values() {
+    local registry repo
+    read -r registry repo <<< "$(weaviate_image_registry_and_repo)"
+    echo "--set image.registry=${registry} --set image.repo=${repo}"
+}
+
+# Writes WEAVIATE_IMAGE_REGISTRY to a Helm values file and prints the -f flag for it.
+# For a WEAVIATE_IMAGE_REGISTRY found from the tag: passed before values-override.yaml,
+# it is only a default, so an image.registry or image.repo in values-override.yaml or
+# VALUES_INLINE (a private mirror, for example) still wins. A --set would override both.
+function weaviate_image_helm_defaults_file() {
+    local file="/tmp/weaviate-image-defaults.yaml"
+    local registry repo
+    read -r registry repo <<< "$(weaviate_image_registry_and_repo)"
+    printf 'image:\n  registry: "%s"\n  repo: "%s"\n' "$registry" "$repo" > "$file"
+    echo "-f $file"
 }
 
 # Function to check if an image exists locally, and if not, pull it

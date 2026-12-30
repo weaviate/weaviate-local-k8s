@@ -26,6 +26,10 @@ inputs:
     description: 'The version of Weaviate to deploy'
     required: false
     default: 'latest'
+  weaviate-image-registry:
+    description: 'The Docker registry and repository that has weaviate-version. Empty: found from the tag, cr.weaviate.io/semitechnologies/weaviate for a release and docker.io/semitechnologies/weaviate-dev for a branch or PR image; an image.registry or image.repo in values-override or values-inline then wins.'
+    required: false
+    default: ''
   helm-branch:
     description: 'The branch of the Helm chart repository to use'
     required: false
@@ -162,6 +166,7 @@ runs:
         WORKERS: ${{ inputs.workers }}
         REPLICAS: ${{ inputs.replicas }}
         WEAVIATE_VERSION: ${{ inputs.weaviate-version }}
+        WEAVIATE_IMAGE_REGISTRY: ${{ inputs.weaviate-image-registry }}
         MODULES: ${{ inputs.modules }}
         HELM_BRANCH: ${{ inputs.helm-branch }}
         ENABLE_BACKUP: ${{ inputs.enable-backup }}

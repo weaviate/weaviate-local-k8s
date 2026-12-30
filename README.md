@@ -141,6 +141,7 @@ The environment variables that can be passed are:
 - **WEAVIATE_PORT**
 - **WEAVIATE_GRPC_PORT**
 - **WEAVIATE_VERSION**
+- **WEAVIATE_IMAGE_REGISTRY**: the registry and repo that has `WEAVIATE_VERSION`. Default: found from the tag, `cr.weaviate.io/semitechnologies/weaviate` for a release and `docker.io/semitechnologies/weaviate-dev` for a branch or PR image (one from before `weaviate-dev` existed falls back to the release repo). Not used with `--local-images`. The image found from the tag is only a default: an `image.registry` or `image.repo` in `values-override.yaml` (the action's `values-override` input) or `VALUES_INLINE` wins. A `WEAVIATE_IMAGE_REGISTRY` you set wins over `values-override.yaml`.
 - **WORKERS**
 - **REPLICAS**
 - **HELM_BRANCH**
@@ -365,10 +366,10 @@ Requirements:
 A value above 1 has two requirements:
 
 - A Weaviate build that contains [weaviate/weaviate#13957](https://github.com/weaviate/weaviate/pull/13957). Weaviate v1.41.0 and older refuse to start a namespaced cluster unless the factor is 1. On 2026-12-03 no release has the change. Only `stable/v1.41` preview images and `main` have it.
-- `HELM_BRANCH` pointing at a weaviate-helm branch that has `namespaces.replicationMaximumFactor`. Today that is `jose/namespaces-replication-max-factor`. Released charts (17.9.0 and older) ignore the value and render 1.
+- `HELM_BRANCH` pointing at a weaviate-helm branch that has `namespaces.replicationMaximumFactor`. Today that is `main`. Released charts (17.9.1 and older) ignore the value and render 1.
 
 ```bash
-WORKERS=1 REPLICAS=3 WEAVIATE_VERSION="<stable/v1.41 preview tag>" RBAC=true NAMESPACES=true NAMESPACES_MAX_REPLICATION_FACTOR=3 WEAVIATE_LICENSE_KEY=<key or path to a license file> HELM_BRANCH=jose/namespaces-replication-max-factor ./local-k8s.sh setup
+WORKERS=1 REPLICAS=3 WEAVIATE_VERSION="<stable/v1.41 preview tag>" RBAC=true NAMESPACES=true NAMESPACES_MAX_REPLICATION_FACTOR=3 WEAVIATE_LICENSE_KEY=<key or path to a license file> HELM_BRANCH=main ./local-k8s.sh setup
 ```
 
 Setup and upgrade fail before touching the cluster in these cases:

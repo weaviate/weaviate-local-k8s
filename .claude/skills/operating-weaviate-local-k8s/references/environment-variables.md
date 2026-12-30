@@ -82,6 +82,7 @@ All are string `"true"` / `"false"`.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `WEAVIATE_IMAGE_PREFIX` | `"semitechnologies"` | Docker registry prefix |
+| `WEAVIATE_IMAGE_REGISTRY` | found from the tag | Registry and repo that has `WEAVIATE_VERSION`: `cr.weaviate.io/semitechnologies/weaviate` for a release, `docker.io/semitechnologies/weaviate-dev` for a branch or PR image. The image found from the tag is only a default: an `image.registry` or `image.repo` in `values-override.yaml` (the action's `values-override` input) or `VALUES_INLINE` wins. A `WEAVIATE_IMAGE_REGISTRY` you set wins over `values-override.yaml`. |
 | `MODULES` | `""` | Comma-separated module list |
 | `DOCKER_CONFIG` | `""` | Docker config file for pull secrets (absolute path, no `~`) |
 
@@ -119,6 +120,6 @@ All are string `"true"` / `"false"`.
 10. `NAMESPACES=true` requires `RBAC=true`. Setup and upgrade fail before touching the cluster otherwise
 11. `NAMESPACES=true` requires `WEAVIATE_LICENSE_KEY`. Weaviate v1.40.0 and newer answer 403 on the namespace endpoints without a license. Setup and upgrade fail before touching the cluster otherwise
 12. `NAMESPACES_MAX_REPLICATION_FACTOR` must be an integer of 1 or more. A value other than 1 requires `NAMESPACES=true`
-13. `NAMESPACES_MAX_REPLICATION_FACTOR` above 1 requires `HELM_BRANCH` pointing at a weaviate-helm branch that has `namespaces.replicationMaximumFactor` (today `jose/namespaces-replication-max-factor`). Released charts (17.9.0 and older) ignore the value and render 1. After deploying, local-k8s reads `REPLICATION_MAXIMUM_FACTOR` from the StatefulSet and fails if it differs from the requested value
+13. `NAMESPACES_MAX_REPLICATION_FACTOR` above 1 requires `HELM_BRANCH` pointing at a weaviate-helm branch that has `namespaces.replicationMaximumFactor` (today `main`). Released charts (17.9.1 and older) ignore the value and render 1. After deploying, local-k8s reads `REPLICATION_MAXIMUM_FACTOR` from the StatefulSet and fails if it differs from the requested value
 14. `NAMESPACES_MAX_REPLICATION_FACTOR` above 1 requires a Weaviate build that contains weaviate/weaviate#13957. On 2026-12-03 no release has it. Only `stable/v1.41` preview images and `main` do
 15. `NAMESPACES=true` requires static API-key user names without `:`. Weaviate builds after v1.40.8 and after v1.41.0 refuse to start otherwise

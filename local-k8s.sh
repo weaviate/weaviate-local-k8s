@@ -40,6 +40,22 @@ PROFILER_PORT=${PROFILER_PORT:-6060}
 MINIO_PORT=${MINIO_PORT:-9000}
 EXPOSE_PODS=${EXPOSE_PODS:-"true"}
 WEAVIATE_IMAGE_PREFIX=${WEAVIATE_IMAGE_PREFIX:-semitechnologies}
+# The registry and repo that has WEAVIATE_VERSION. Default: found from the tag, see
+# default_weaviate_image_registry. Not looked up for clean and --local-images, which don't pull it.
+WEAVIATE_IMAGE_REGISTRY=${WEAVIATE_IMAGE_REGISTRY:-""}
+# Helm flags for WEAVIATE_IMAGE_REGISTRY. One the caller set is passed with --set. One
+# found from the tag is only a default, passed in a values file that values-override.yaml
+# and VALUES_INLINE override.
+IMAGE_REGISTRY_INLINE=""
+IMAGE_REGISTRY_DEFAULTS=""
+if [[ "${1:-}" == "setup" || "${1:-}" == "upgrade" ]] && [[ "${2:-}" != "--local-images" ]]; then
+    if [[ -n "$WEAVIATE_IMAGE_REGISTRY" ]]; then
+        IMAGE_REGISTRY_INLINE=$(weaviate_image_helm_values)
+    else
+        WEAVIATE_IMAGE_REGISTRY=$(default_weaviate_image_registry)
+        IMAGE_REGISTRY_DEFAULTS=$(weaviate_image_helm_defaults_file)
+    fi
+fi
 MODULES=${MODULES:-""}
 ENABLE_BACKUP=${ENABLE_BACKUP:-"false"}
 COLLECTION_EXPORT=${COLLECTION_EXPORT:-"false"}
@@ -107,7 +123,7 @@ function get_timeout() {
 }
 
 function upgrade() {
-    echo_green "upgrade # Upgrading to Weaviate ${WEAVIATE_VERSION}"
+    echo_green "upgrade # Upgrading to Weaviate ${WEAVIATE_VERSION}${WEAVIATE_IMAGE_REGISTRY:+ from ${WEAVIATE_IMAGE_REGISTRY}}"
     validate_namespaces_config
 
     # Make sure to set the right context
@@ -118,6 +134,9 @@ function upgrade() {
         use_local_images
         # Make sure that the image.registry doesn't point to cr.weaviate.io, otherwise the local images won't be used
         VALUES_INLINE="$VALUES_INLINE --set imagePullPolicy=Never --set image.registry=docker.io"
+    else
+        # Put in front, so that an image.registry or image.repo passed in VALUES_INLINE still wins.
+        VALUES_INLINE="$IMAGE_REGISTRY_INLINE $VALUES_INLINE"
     fi
 
     if [[ $need_minio == "true" ]]; then
@@ -141,10 +160,12 @@ function upgrade() {
 
     HELM_VALUES=$(generate_helm_values)
 
-    VALUES_OVERRIDE=""
+    # Empty, or the values file with the image found from the tag. First, so that
+    # values-override.yaml wins.
+    VALUES_OVERRIDE="$IMAGE_REGISTRY_DEFAULTS"
     # Check if values-override.yaml file exists
     if [ -f "${CURRENT_DIR}/values-override.yaml" ]; then
-        VALUES_OVERRIDE="-f ${CURRENT_DIR}/values-override.yaml"
+        VALUES_OVERRIDE="$VALUES_OVERRIDE -f ${CURRENT_DIR}/values-override.yaml"
     fi
 
     echo_green "upgrade # Upgrading weaviate-helm with values: \n\
@@ -182,7 +203,7 @@ function upgrade() {
 
 
 function setup() {
-    echo_green "setup # Setting up Weaviate $WEAVIATE_VERSION on local k8s"
+    echo_green "setup # Setting up Weaviate $WEAVIATE_VERSION${WEAVIATE_IMAGE_REGISTRY:+ from ${WEAVIATE_IMAGE_REGISTRY}} on local k8s"
     validate_namespaces_config
     verify_ports_available $REPLICAS
     mount_config=""
@@ -218,6 +239,9 @@ EOF
         use_local_images
         # Make sure that the image.registry doesn't point to cr.weaviate.io, otherwise the local images won't be used
         VALUES_INLINE="$VALUES_INLINE --set imagePullPolicy=Never --set image.registry=docker.io"
+    else
+        # Put in front, so that an image.registry or image.repo passed in VALUES_INLINE still wins.
+        VALUES_INLINE="$IMAGE_REGISTRY_INLINE $VALUES_INLINE"
     fi
 
     # Create namespace
@@ -258,10 +282,12 @@ EOF
         setup_dash0
     fi
 
-    VALUES_OVERRIDE=""
+    # Empty, or the values file with the image found from the tag. First, so that
+    # values-override.yaml wins.
+    VALUES_OVERRIDE="$IMAGE_REGISTRY_DEFAULTS"
     # Check if values-override.yaml file exists
     if [ -f "${CURRENT_DIR}/values-override.yaml" ]; then
-        VALUES_OVERRIDE="-f ${CURRENT_DIR}/values-override.yaml"
+        VALUES_OVERRIDE="$VALUES_OVERRIDE -f ${CURRENT_DIR}/values-override.yaml"
     fi
 
     HELM_VALUES=$(generate_helm_values)
